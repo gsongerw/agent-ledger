@@ -1,0 +1,31 @@
+{
+  "name": "agent-ledger",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Self-hostable platform for measuring the ROI of AI agents versus direct human work",
+  "packageManager": "pnpm@10.28.0",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @agent-ledger/server --filter @agent-ledger/web dev",
+    "build": "pnpm --filter @agent-ledger/web build && pnpm --filter @agent-ledger/server build",
+    "start": "pnpm --filter @agent-ledger/server start",
+    "test": "pnpm --filter @agent-ledger/engine test && pnpm --filter @agent-ledger/server test",
+    "test:coverage": "pnpm --filter @agent-ledger/engine test:coverage",
+    "e2e": "pnpm --filter @agent-ledger/e2e test",
+    "screenshots": "pnpm --filter @agent-ledger/e2e screenshots",
+    "typecheck": "pnpm -r --parallel typecheck",
+    "lint": "eslint .",
+    "db:migrate": "pnpm --filter @agent-ledger/server db:migrate",
+    "db:generate": "pnpm --filter @agent-ledger/server db:generate",
+    "db:seed": "pnpm --filter @agent-ledger/server db:seed"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "eslint": "^9.39.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^16.0.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.0"
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "_about": "Public reference benchmarks used to pre-fill ROI model defaults and the Benchmarks page. Values derived from: Anthropic Economic Index release 2026-06-26 (GLOBAL, overall + SOC major group, May 2026); Exgentic/agent-llm-traces (1,781 OpenTelemetry agent traces, medians per session); METR eval-analysis-public time-horizon-1-1 runs.jsonl. Token prices are assumed public list prices (USD per 1M tokens) and must be editable.",
+  "sources": [
+    {"id": "aei", "name": "Anthropic Economic Index (release 2026-06-26)", "url": "https://huggingface.co/datasets/Anthropic/EconomicIndex"},
+    {"id": "exgentic", "name": "Exgentic agent-llm-traces", "url": "https://huggingface.co/datasets/Exgentic/agent-llm-traces"},
+    {"id": "metr", "name": "METR eval-analysis-public", "url": "https://github.com/METR/eval-analysis-public"}
+  ],
+  "channels": [
+    {"channel": "agent", "label": "Agent (API)", "month": "2026-05-01", "automation_pct": 94.22, "directive_pct": 82.75, "feedback_loop_pct": 6.28, "task_iteration_pct": 2.68, "learning_pct": 1.38, "validation_pct": 1.41, "human_only_minutes": 67.8, "with_ai_minutes": 4.53, "speedup_x": 14.97},
+    {"channel": "direct", "label": "Direct user (chat)", "month": "2026-05-01", "automation_pct": 48.62, "directive_pct": 31.38, "feedback_loop_pct": 15.97, "task_iteration_pct": 30.41, "learning_pct": 16.55, "validation_pct": 3.08, "human_only_minutes": 283.8, "with_ai_minutes": 40.12, "speedup_x": 7.07}
+  ],
+  "occupations": [
+    {"occupation": "Computer and Mathematical", "share_api": 28.17, "share_chat": 23.8, "automation_api": 94.58, "automation_chat": 63.9, "speedup_api": 19.61, "speedup_chat": 7.69},
+    {"occupation": "Arts, Design, Entertainment, Sports, and Media", "share_api": 12.64, "share_chat": 13.55, "automation_api": 94.83, "automation_chat": 35.85, "speedup_api": 12.18, "speedup_chat": 6.89},
+    {"occupation": "Office and Administrative Support", "share_api": 11.92, "share_chat": 7.89, "automation_api": 94.41, "automation_chat": 56.02, "speedup_api": 14.18, "speedup_chat": 10.27},
+    {"occupation": "Management", "share_api": 6.28, "share_chat": 5.9, "automation_api": 95.58, "automation_chat": 43.9, "speedup_api": 12.88, "speedup_chat": 8.17},
+    {"occupation": "Educational Instruction and Library", "share_api": 6.16, "share_chat": 12.79, "automation_api": 92.28, "automation_chat": 42.77, "speedup_api": 11.58, "speedup_chat": 8.39},
+    {"occupation": "Business and Financial Operations", "share_api": 4.63, "share_chat": 5.77, "automation_api": 94.92, "automation_chat": 42.61, "speedup_api": 15.7, "speedup_chat": 8.94},
+    {"occupation": "Life, Physical, and Social Science", "share_api": 4.29, "share_chat": 4.51, "automation_api": 93.23, "automation_chat": 40.46, "speedup_api": 13.74, "speedup_chat": 6.86},
+    {"occupation": "Architecture and Engineering", "share_api": 3.97, "share_chat": 3.56, "automation_api": 91.99, "automation_chat": 44.89, "speedup_api": 13.59, "speedup_chat": 6.76},
+    {"occupation": "Sales and Related", "share_api": 3.72, "share_chat": 9.14, "automation_api": 90.78, "automation_chat": 43.79, "speedup_api": 9.26, "speedup_chat": 4.93},
+    {"occupation": "Healthcare Practitioners and Technical", "share_api": 0.76, "share_chat": 3.31, "automation_api": 90.32, "automation_chat": 41.62, "speedup_api": 7.39, "speedup_chat": 3.56},
+    {"occupation": "Legal", "share_api": 0.36, "share_chat": 1.02, "automation_api": 84.7, "automation_chat": 34.57, "speedup_api": 14.41, "speedup_chat": 7.33}
+  ],
+  "workloads": [
+    {"workload": "Deep research", "sessions": 133, "tokens_in": 1004221, "tokens_out": 4848, "llm_calls": 19, "cost_usd": 2.36, "duration_s": 183},
+    {"workload": "Software engineering", "sessions": 391, "tokens_in": 707107, "tokens_out": 5828, "llm_calls": 32, "cost_usd": 0.98, "duration_s": 289},
+    {"workload": "Personal assistant apps", "sessions": 406, "tokens_in": 662216, "tokens_out": 4915, "llm_calls": 14, "cost_usd": 0.98, "duration_s": 266},
+    {"workload": "Technical support: telecom", "sessions": 55, "tokens_in": 342584, "tokens_out": 2462, "llm_calls": 14, "cost_usd": 1.75, "duration_s": 103},
+    {"workload": "Customer service: retail", "sessions": 160, "tokens_in": 330737, "tokens_out": 2107, "llm_calls": 13, "cost_usd": 1.62, "duration_s": 70},
+    {"workload": "Customer service: airline", "sessions": 72, "tokens_in": 259771, "tokens_out": 3262, "llm_calls": 11.5, "cost_usd": 0.74, "duration_s": 97}
+  ],
+  "task_length_success": [
+    {"bucket": "< 4 min", "order": 0, "Claude Opus 4.6": 97.8, "GPT-5.3-Codex": 97.7, "Gemini 3 Pro": 99.6, "GPT-4o": 93.7},
+    {"bucket": "4–15 min", "order": 1, "Claude Opus 4.6": 90.5, "GPT-5.3-Codex": 90.4, "Gemini 3 Pro": 93.2, "GPT-4o": 47.3},
+    {"bucket": "15–60 min", "order": 2, "Claude Opus 4.6": 96.3, "GPT-5.3-Codex": 95.6, "Gemini 3 Pro": 93.8, "GPT-4o": 25.7},
+    {"bucket": "1–4 h", "order": 3, "Claude Opus 4.6": 70.6, "GPT-5.3-Codex": 82.9, "Gemini 3 Pro": 57.7, "GPT-4o": 9.7},
+    {"bucket": "4 h +", "order": 4, "Claude Opus 4.6": 53.7, "GPT-5.3-Codex": 54.0, "Gemini 3 Pro": 35.9, "GPT-4o": 2.3}
+  ],
+  "default_token_prices_usd_per_mtok": [
+    {"model": "claude-opus-4-5", "input": 5.0, "output": 25.0, "cached_input": 0.5},
+    {"model": "claude-sonnet-4-5", "input": 3.0, "output": 15.0, "cached_input": 0.3},
+    {"model": "claude-haiku-4-5", "input": 1.0, "output": 5.0, "cached_input": 0.1},
+    {"model": "gpt-5.2", "input": 1.75, "output": 14.0, "cached_input": 0.175},
+    {"model": "gemini-3-pro-preview", "input": 2.0, "output": 12.0, "cached_input": 0.2},
+    {"model": "DeepSeek-V3.2", "input": 0.28, "output": 0.42, "cached_input": 0.028}
+  ]
+}
