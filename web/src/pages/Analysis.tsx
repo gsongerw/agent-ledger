@@ -81,7 +81,7 @@ export function AnalysisPage() {
         <ModelSelector slug={ws.slug} modelVersion={modelVersion} scenario={scenario} onModelVersion={(v) => setModelVersion(v)} onScenario={(v) => setScenario(v || null)} />
       </div>
 
-      {q.error && <ErrorState error={q.error} onRetry={() => q.refetch()} />}
+      {q.error && <ErrorState title="Couldn't compute this analysis. Retry, or try a shorter period." error={q.error} onRetry={() => q.refetch()} />}
       {ws.setup && <SetupChecklist setup={ws.setup} slug={ws.slug} canEdit={canEdit(ws)} canAdmin={canAdmin(ws)} />}
 
       {q.error && !a ? null : noData ? (
