@@ -11,9 +11,13 @@
     "./reference.json": "./reference.json"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "verdicts": "tsx scripts/verdicts.ts"
   },
   "dependencies": {
     "@agent-ledger/engine": "workspace:*"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.6"
   }
 }
