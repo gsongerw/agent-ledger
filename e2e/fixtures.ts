@@ -1,4 +1,8 @@
 import { test as base, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { BASE_URL } from './playwright.config';
+
+/** The server rejects unsafe API calls without a same-origin Origin header (CSRF guard). */
+export const ORIGIN = new URL(BASE_URL).origin;
 
 export const PERSONAS = {
   avery: 'avery.chen@example.com', // org admin
@@ -30,13 +34,13 @@ export async function loginAs(page: Page, who: Persona): Promise<DevUser> {
   const users = await devUsers(page.request);
   const u = users.find((x) => x.email === PERSONAS[who]);
   if (!u) throw new Error(`No dev user ${who}`);
-  const res = await page.request.post('/api/v1/auth/dev-login', { data: { userId: u.id } });
+  const res = await page.request.post('/api/v1/auth/dev-login', { data: { userId: u.id }, headers: { origin: ORIGIN } });
   expect(res.ok()).toBeTruthy();
   return u;
 }
 
 export async function api<T>(page: Page, method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, data?: unknown): Promise<{ status: number; body: T }> {
-  const res = await page.request.fetch(`/api/v1${path}`, { method, data });
+  const res = await page.request.fetch(`/api/v1${path}`, { method, data, headers: method === 'GET' ? {} : { origin: ORIGIN } });
   const text = await res.text();
   return { status: res.status(), body: (text ? JSON.parse(text) : null) as T };
 }

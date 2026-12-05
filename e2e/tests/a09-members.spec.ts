@@ -10,7 +10,13 @@ test.describe('A9: workspace members', () => {
     const table = page.getByRole('table', { name: 'Workspace members' });
     await expect(table.getByRole('row', { name: /Riley Brooks/ })).toHaveCount(0);
 
-    await page.getByLabel('Email').fill('riley.brooks@example.com');
+    // The person picker searches existing users; typing an unknown email offers an invite instead.
+    const person = page.getByRole('combobox', { name: 'Person' });
+    await person.fill('nobody-yet@example.com');
+    await expect(page.getByRole('option', { name: 'Invite nobody-yet@example.com' })).toBeVisible();
+    await person.fill('Riley');
+    await page.getByRole('option', { name: /Riley Brooks/ }).click();
+    await expect(person).toHaveValue('Riley Brooks');
     await page.getByRole('combobox', { name: 'Role', exact: true }).click();
     await page.getByRole('option', { name: 'Editor' }).click();
     await page.getByRole('button', { name: 'Add member' }).click();

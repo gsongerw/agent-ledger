@@ -1,4 +1,4 @@
-import { api, expect, loginAs, settled, test, toast } from '../fixtures';
+import { api, expect, loginAs, settled, test, toast, ORIGIN } from '../fixtures';
 
 const FIN = '/w/finance-operations';
 const NAME = 'E2E invoice bot export';
@@ -63,7 +63,7 @@ test.describe('A7: datasets', () => {
 
     // Row-level validation
     await page.getByRole('button', { name: 'Review rows' }).click();
-    await expect(page.getByText('6 valid · 2 with errors')).toBeVisible();
+    await expect(page.getByText('2 rows have errors · 6 valid')).toBeVisible();
     await expect(page.locator('tr.row-error')).toHaveCount(2);
     const errors = page.getByRole('table', { name: 'Row errors' });
     await expect(errors.getByRole('row', { name: /^4 Result maybe/ })).toBeVisible();
@@ -108,7 +108,9 @@ test.describe('A7: datasets', () => {
 
     // Delete a row (with confirm), then check the count
     await page.getByRole('checkbox', { name: 'Select record INV-6' }).click();
-    await page.getByRole('button', { name: 'Delete 1 selected' }).click();
+    const bulk = page.getByTestId('bulk-bar');
+    await expect(bulk).toContainText('1 selected');
+    await bulk.getByRole('button', { name: 'Delete' }).click();
     const confirm = page.getByRole('alertdialog', { name: 'Delete 1 record?' });
     await expect(confirm).toContainText(NAME);
     await confirm.getByRole('button', { name: 'Delete 1 record' }).click();
@@ -121,7 +123,8 @@ test.describe('A7: datasets', () => {
     expect(exportRes.ok()).toBeTruthy();
     const exported = await exportRes.text();
     const lines = exported.trim().split('\n');
-    expect(lines[0]).toBe('occurred_at,task_category,task_ref,actor,model,tokens_in,tokens_out,tokens_cached,duration_minutes,outcome,human_baseline_minutes,review_minutes');
+    // Every column, including the unmapped "Region" kept as extra data.
+    expect(lines[0]).toBe('occurred_at,task_category,task_ref,actor,model,tokens_in,tokens_out,tokens_cached,duration_minutes,outcome,human_baseline_minutes,review_minutes,Region');
     expect(lines).toHaveLength(7);
     expect(exported).toContain('invoice-bot-v2');
     expect(exported).toContain('INV-NEW');
@@ -129,6 +132,7 @@ test.describe('A7: datasets', () => {
 
     const preview = await page.request.post(`/api/v1/datasets/${datasetId}/upload/preview`, {
       multipart: { file: { name: 'roundtrip.csv', mimeType: 'text/csv', buffer: Buffer.from(exported) } },
+      headers: { origin: ORIGIN },
     });
     expect(preview.ok()).toBeTruthy();
     const p = (await preview.json()) as { upload_id: string; mapping: Record<string, string | null>; validation: { error_count: number } };

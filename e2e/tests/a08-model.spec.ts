@@ -3,8 +3,8 @@ import { api, expect, loginAs, settled, test, toast } from '../fixtures';
 const HR = '/w/hr-service-delivery';
 
 test.describe('A8: ROI model governance', () => {
-  test('edit a draft with live preview, save, diff, approve; previous approved is superseded', async ({ page }) => {
-    test.setTimeout(90_000);
+  test('edit a draft with live preview, save, diff, request approval; an admin approves with a note', async ({ page }) => {
+    test.setTimeout(120_000);
     await loginAs(page, 'jordan');
     await page.goto(`${HR}/model`);
     await settled(page);
@@ -14,17 +14,32 @@ test.describe('A8: ROI model governance', () => {
     await expect(page.getByTestId('version-v3')).toContainText('Draft');
     await expect(page.getByTestId('version-v2')).toContainText('Approved');
 
-    const delta = page.getByTestId('live-preview').getByTestId('preview-delta');
+    const preview = page.getByTestId('live-preview');
+    const delta = preview.getByTestId('preview-delta');
     const before = await delta.innerText();
-    const netBefore = await page.getByTestId('live-preview').locator('.preview__main').innerText();
+    const netBefore = await preview.locator('.preview__main').innerText();
 
-    // Live preview updates as you type, before saving.
+    // Live preview updates as you type, before saving, and shows what the unsaved edits change.
     const rate = page.getByRole('textbox', { name: 'Labour rate for Policy question' });
     await rate.fill('140');
     await expect(page.locator('.page-meta')).toContainText('Unsaved changes');
     await expect(delta).not.toHaveText(before);
-    await expect(page.getByTestId('live-preview').locator('.preview__main')).not.toHaveText(netBefore);
+    await expect(preview.locator('.preview__main')).not.toHaveText(netBefore);
+    await expect(preview.getByTestId('preview-edits-delta')).toContainText('from your edits');
     await expect(page.getByTestId('labour-row-Policy question')).toContainText('Override');
+
+    // The diff includes unsaved values.
+    await page.getByRole('button', { name: 'Diff vs approved' }).click();
+    const unsavedDiff = page.getByRole('dialog', { name: 'v3 (with unsaved edits) vs approved v2' });
+    await expect(unsavedDiff.getByRole('row', { name: /Labour rate · Policy question/ })).toContainText('140');
+    await unsavedDiff.getByRole('button', { name: 'Close' }).click();
+
+    // Leaving with unsaved edits asks first.
+    await page.getByRole('link', { name: 'Datasets' }).first().click();
+    const leave = page.getByRole('alertdialog', { name: 'Discard unsaved changes to draft v3?' });
+    await expect(leave).toBeVisible();
+    await leave.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(page).toHaveURL(/\/model/);
 
     // Approve is blocked while there are unsaved changes.
     await expect(page.getByRole('button', { name: 'Approve v3' })).toBeDisabled();
@@ -37,23 +52,47 @@ test.describe('A8: ROI model governance', () => {
     await settled(page);
     await expect(page.getByRole('textbox', { name: 'Labour rate for Policy question' })).toHaveValue('140');
 
-    // Diff vs approved shows the change
+    // Diff vs approved shows the saved change
     await page.getByRole('button', { name: 'Diff vs approved' }).click();
     const diff = page.getByRole('dialog', { name: 'v3 vs approved v2' });
     const row = diff.getByRole('row', { name: /Labour rate · Policy question/ });
-    await expect(row).toBeVisible();
     await expect(row).toContainText('70');
     await expect(row).toContainText('140');
     await diff.getByRole('button', { name: 'Close' }).click();
 
-    // Approve as workspace admin (Jordan did not author v3)
-    await page.getByRole('button', { name: 'Approve v3' }).click();
-    const confirm = page.getByRole('alertdialog', { name: /Approve v3 of the HR Service Delivery ROI model/ });
-    await expect(confirm).toContainText('v2 will be superseded');
-    await confirm.getByRole('button', { name: 'Approve v3' }).click();
+    // Four-eyes: Jordan edited v3, so Jordan cannot approve it even as workspace admin.
+    await expect(page.getByRole('button', { name: 'Approve v3' })).toBeDisabled();
+    await expect(page.getByText('You edited this draft, so another admin must approve it.')).toBeVisible();
+
+    // Jordan requests approval from Avery.
+    await page.getByRole('button', { name: 'Request approval' }).click();
+    const req = page.getByRole('dialog', { name: 'Request approval of draft v3' });
+    await req.getByRole('combobox', { name: 'Approver' }).click();
+    await page.getByRole('option', { name: /Avery Chen/ }).click();
+    await req.getByLabel('Note for the approver').fill('Policy questions now use the senior HR rate.');
+    await req.getByRole('button', { name: 'Request approval' }).click();
+    await expect(toast(page, 'Requested approval of v3')).toBeVisible();
+    await expect(page.getByTestId('awaiting-banner')).toContainText('Policy questions now use the senior HR rate.');
+    await expect(page.getByTestId('version-v3')).toContainText('Awaiting approval');
+
+    // Avery sees it on the Overview and approves from the review dialog, which requires a note.
+    await loginAs(page, 'avery');
+    await page.goto('/');
+    await settled(page);
+    const banner = page.getByTestId('approvals-banner');
+    await expect(banner).toContainText('HR Service Delivery v3');
+    await banner.getByRole('link', { name: 'HR Service Delivery v3' }).click();
+    const dlg = page.getByRole('dialog', { name: /Approve v3 of the HR Service Delivery ROI model/ });
+    await expect(dlg).toBeVisible();
+    await expect(dlg).toContainText('v2 will be superseded');
+    await expect(dlg.getByTestId('approve-impact')).toContainText('Net value');
+    await expect(dlg.getByRole('row', { name: /Labour rate · Policy question/ })).toBeVisible();
+    const approveBtn = dlg.getByRole('button', { name: 'Approve v3' });
+    await expect(approveBtn).toBeDisabled();
+    await dlg.getByLabel('Approval note').fill('Checked against the HR rate card.');
+    await approveBtn.click();
     await expect(toast(page, 'Approved v3')).toBeVisible();
-    await expect(page.getByTestId('version-v3')).toContainText('Approved');
-    await expect(page.getByTestId('version-v3')).toContainText('Approved by Jordan Patel');
+    await expect(page.getByTestId('version-v3')).toContainText('Approved by Avery Chen');
     await expect(page.getByTestId('version-v2')).toContainText('Superseded');
 
     // Analysis now reflects v3, and the numbers match the preview.
@@ -77,12 +116,12 @@ test.describe('A8: ROI model governance', () => {
     await expect(toast(page, /Created draft v\d+ from v\d+/)).toBeVisible();
     const approveBtn = page.getByRole('button', { name: /^Approve v\d+$/ });
     await expect(approveBtn).toBeDisabled();
-    await expect(page.getByText('You authored it, so another workspace admin must approve it.')).toBeVisible();
+    await expect(page.getByText('You created this draft, so another admin must approve it.')).toBeVisible();
 
     // The server enforces it too.
     const model = await api<{ versions: { id: string; status: string }[] }>(page, 'GET', '/workspaces/hr-service-delivery/model');
     const draft = model.body.versions.find((v) => v.status === 'draft')!;
-    const res = await api<{ error: { code: string; message: string } }>(page, 'POST', `/model-versions/${draft.id}/approve`, {});
+    const res = await api<{ error: { code: string; message: string } }>(page, 'POST', `/model-versions/${draft.id}/approve`, { note: 'self' });
     expect(res.status).toBe(403);
     expect(res.body.error.message).toContain('someone else must approve');
 

@@ -42,14 +42,17 @@ test.describe('A10: activity log', () => {
     await page.goto('/w/hr-service-delivery/activity');
     await settled(page);
     const save = await expectEvent(page, 'Jordan Patel', /Edited draft v3: labour_rates\.Policy question/);
-    await expectEvent(page, 'Jordan Patel', 'Approved v3 of the HR Service Delivery ROI model (supersedes v2)');
-    await expectEvent(page, 'Jordan Patel', 'v2 superseded by v3');
+    await expectEvent(page, 'Jordan Patel', 'Requested approval of draft v3 from Avery Chen');
+    const approval = await expectEvent(page, 'Avery Chen', 'Approved v3 of the HR Service Delivery ROI model (supersedes v2)');
+    await expectEvent(page, 'Avery Chen', 'v2 superseded by v3');
     await expectEvent(page, 'Jordan Patel', 'Added Riley Brooks to HR Service Delivery as editor');
     await expectEvent(page, 'Jordan Patel', 'Removed Riley Brooks from HR Service Delivery');
     const role = await expectEvent(page, 'Jordan Patel', "Changed Riley Brooks's role in HR Service Delivery from editor to viewer");
 
     await save.getByRole('button').click();
     await expect(save.getByRole('row', { name: /labour_rates\.Policy question/ })).toContainText('140');
+    await approval.getByRole('button').click();
+    await expect(approval).toContainText('Checked against the HR rate card.');
 
     await role.getByRole('button').click();
     const roleRow = role.getByRole('row', { name: /^role/ });
@@ -65,17 +68,20 @@ test.describe('A10: activity log', () => {
     for (const text of await events.locator('.event__tags').allInnerTexts()) expect(text).toContain('Membership');
   });
 
-  test('org admins see every workspace in the audit log; non-admins get a no-permission state', async ({ page, allowStatus }) => {
-    allowStatus(403, '/audit');
+  test('org admins see every workspace in the audit log; editors get the activity feed only', async ({ page }) => {
     await loginAs(page, 'avery');
     await page.goto('/admin/audit');
     await settled(page);
     await expect(event(page, 'Created dataset "E2E invoice bot export"')).toContainText('Finance Operations');
     await expect(event(page, 'Added Riley Brooks to HR Service Delivery')).toContainText('HR Service Delivery');
 
+    // Sam is an editor in Finance: the feed shows dataset and model events, never member or record edits.
     await loginAs(page, 'sam');
     await page.goto('/w/finance-operations/activity');
     await settled(page);
-    await expect(page.getByText('Only admins can view activity')).toBeVisible();
+    await expect(page.getByTestId('feed-note')).toBeVisible();
+    await expect(event(page, 'Created dataset "E2E invoice bot export"')).toBeVisible();
+    await expect(page.getByTestId('audit-event').filter({ hasText: 'Edited actor on record' })).toHaveCount(0);
+    for (const text of await page.getByTestId('audit-event').locator('.event__tags').allInnerTexts()) expect(text).toMatch(/Dataset|Model version/);
   });
 });
