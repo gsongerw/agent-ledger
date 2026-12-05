@@ -1,15 +1,5 @@
-import type { FastifyRequest } from 'fastify';
 import type { Config } from './config';
 import type { DB } from './db/client';
-import type { OrgRole } from './db/schema';
-import { unauthorized } from './errors';
-
-export interface AuthUser {
-  id: string;
-  email: string;
-  name: string;
-  orgRole: OrgRole;
-}
 
 export interface AppContext {
   db: DB;
@@ -17,15 +7,11 @@ export interface AppContext {
 }
 
 declare module 'fastify' {
-  interface FastifyRequest {
-    user: AuthUser | null;
-  }
   interface FastifyInstance {
     ctx: AppContext;
   }
 }
 
-export function requireUser(req: FastifyRequest): AuthUser {
-  if (!req.user) throw unauthorized();
-  return req.user;
-}
+/** The demo has exactly one user, signed in automatically. There is no login, no roles and no sharing. */
+export const ADMIN = { name: 'Avery Chen', email: 'avery.chen@example.com', role: 'Admin' } as const;
+export const ORG_NAME = 'Example Corp';

@@ -1,4 +1,4 @@
-// Creates (if needed), migrates and reseeds the e2e database before the test server starts.
+// Recreates, migrates and reseeds the e2e database before the test server starts.
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,8 +10,9 @@ const dbName = new URL(url).pathname.slice(1);
 const adminUrl = new URL(url);
 adminUrl.pathname = '/postgres';
 const admin = postgres(adminUrl.toString(), { max: 1, onnotice: () => undefined });
-const exists = await admin`select 1 from pg_database where datname = ${dbName}`;
-if (exists.length === 0) await admin.unsafe(`create database "${dbName}"`);
+// Always start from a fresh database so earlier schemas never interfere.
+await admin.unsafe(`drop database if exists "${dbName}" with (force)`);
+await admin.unsafe(`create database "${dbName}"`);
 await admin.end();
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');

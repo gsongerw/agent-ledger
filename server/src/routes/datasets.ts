@@ -1,15 +1,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { and, asc, desc, eq, inArray, isNull, max, min, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, max, min, or, sql, type SQL } from 'drizzle-orm';
 import { parse as parseCsv } from 'csv-parse';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { auditEvents, datasets, records, users } from '../db/schema';
-import { requireUser, type AuthUser } from '../context';
-import { requireWorkspace, ROLE_RANK } from '../authz';
-import { audit, changedFields } from '../audit';
-import { AppError, badRequest, notFound } from '../errors';
-import { pageList, pageQuery } from '../pagination';
+import { datasets, records, workspaces } from '../db/schema';
+import { AppError, badRequest } from '../errors';
+import { findDataset, findWorkspace } from '../lookup';
 import { invalidateWorkspace } from '../services/analysis';
+import { logActivity } from '../services/activity';
 import {
   applyMapping,
   fieldsFor,
@@ -20,7 +18,6 @@ import {
   toInsert,
   type FieldError,
 } from '../services/records';
-import type { DB } from '../db/client';
 import { attachmentHeader, csvUnescape, safeStringifier } from '../csv';
 import { issueContext, recordConditions, recordFilterQuery, type IssueContext } from '../services/recordFilter';
 
@@ -37,23 +34,13 @@ export function serializeDataset(d: Dataset) {
     column_mapping: d.columnMapping,
     created_at: d.createdAt.toISOString(),
     updated_at: d.updatedAt.toISOString(),
-    archived_at: d.archivedAt?.toISOString() ?? null,
   };
-}
-
-export async function datasetContext(db: DB, user: AuthUser, id: string, minRole: 'viewer' | 'editor' | 'admin') {
-  const [d] = await db.select().from(datasets).where(eq(datasets.id, id));
-  if (!d) throw notFound('Dataset');
-  const { ws, role } = await requireWorkspace(db, user, d.workspaceId, minRole);
-  if (d.archivedAt && minRole !== 'viewer') throw new AppError(409, 'archived', 'This dataset is archived and read-only');
-  return { dataset: d, ws, role };
 }
 
 // --------------------------------------------------------------- uploads
 interface StagedUpload {
   id: string;
   datasetId: string;
-  userId: string;
   filename: string;
   columns: string[];
   rows: Record<string, string>[];
@@ -67,10 +54,10 @@ function sweep() {
   for (const [k, v] of staged) if (now - v.createdAt > UPLOAD_TTL_MS) staged.delete(k);
 }
 
-function getStaged(uploadId: string, datasetId: string, userId: string): StagedUpload {
+function getStaged(uploadId: string, datasetId: string): StagedUpload {
   sweep();
   const s = staged.get(uploadId);
-  if (!s || s.datasetId !== datasetId || s.userId !== userId) {
+  if (!s || s.datasetId !== datasetId) {
     throw new AppError(410, 'upload_expired', 'This upload has expired. Choose the file again.');
   }
   return s;
@@ -137,7 +124,7 @@ function uploadWarnings(s: StagedUpload, mapping: Record<string, string | null>,
       kind: 'missing_baseline' as const,
       value: category,
       count,
-      message: `${count.toLocaleString('en-US')} row${count === 1 ? '' : 's'} in "${category}" ${count === 1 ? 'has' : 'have'} no human baseline and the model has none for this category, so they will earn no value until you add one.`,
+      message: `${count.toLocaleString('en-US')} row${count === 1 ? '' : 's'} in "${category}" ${count === 1 ? 'has' : 'have'} no human baseline and the workspace has none for this category, so they will earn no value until you add a baseline in ROI assumptions.`,
     })),
   ];
 }
@@ -216,113 +203,77 @@ async function readUpload(req: FastifyRequest, limitBytes: number): Promise<{ fi
   return { filename, columns, rows };
 }
 
+async function datasetSummaries(db: import('../db/client').DB, where?: SQL) {
+  const rows = await db
+    .select({
+      d: datasets,
+      ws: { id: workspaces.id, name: workspaces.name, slug: workspaces.slug },
+      count: sql<number>`(select count(*) from ${records} where ${records.datasetId} = ${datasets.id})`.mapWith(Number),
+      firstAt: sql<string | null>`(select min(${records.occurredAt}) from ${records} where ${records.datasetId} = ${datasets.id})`,
+      lastAt: sql<string | null>`(select max(${records.occurredAt}) from ${records} where ${records.datasetId} = ${datasets.id})`,
+    })
+    .from(datasets)
+    .innerJoin(workspaces, eq(workspaces.id, datasets.workspaceId))
+    .where(where)
+    .orderBy(asc(workspaces.name), asc(datasets.kind), asc(datasets.name));
+  // Data-quality issues: agent runs without a baseline or with an unpriced model.
+  const contexts = new Map<string, IssueContext>();
+  const issueCounts = new Map<string, number>();
+  for (const r of rows) {
+    if (r.d.kind !== 'agent_runs' || r.count === 0) continue;
+    let ctx = contexts.get(r.ws.id);
+    if (!ctx) contexts.set(r.ws.id, (ctx = await issueContext(db, r.ws.id)));
+    const missing = recordConditions(r.d.id, { issue: 'missing_baseline' }, ctx, 'agent_runs');
+    const unpriced = recordConditions(r.d.id, { issue: 'unpriced_model' }, ctx, 'agent_runs');
+    const [row] = await db
+      .select({ n: sql<number>`count(*)`.mapWith(Number) })
+      .from(records)
+      .where(or(and(...missing), and(...unpriced)));
+    issueCounts.set(r.d.id, row?.n ?? 0);
+  }
+  return rows.map((r) => ({
+    ...serializeDataset(r.d),
+    workspace: r.ws,
+    issue_count: issueCounts.get(r.d.id) ?? 0,
+    record_count: r.count,
+    first_at: r.firstAt ? new Date(r.firstAt).toISOString() : null,
+    last_at: r.lastAt ? new Date(r.lastAt).toISOString() : null,
+  }));
+}
+
 export async function datasetRoutes(app: FastifyInstance) {
   const { db, config } = app.ctx;
 
-  app.get('/workspaces/:id/datasets', async (req) => {
-    const user = requireUser(req);
-    const { id } = z.object({ id: z.string().min(1) }).parse(req.params);
-    const q = pageQuery.extend({ includeArchived: z.enum(['true', 'false', '1', '0']).optional() }).parse(req.query);
-    const { ws } = await requireWorkspace(db, user, id, 'viewer');
-    const rows = await db
-      .select({
-        d: datasets,
-        owner: { id: users.id, name: users.name },
-        count: sql<number>`(select count(*) from ${records} where ${records.datasetId} = ${datasets.id})`.mapWith(Number),
-        firstAt: sql<string | null>`(select min(${records.occurredAt}) from ${records} where ${records.datasetId} = ${datasets.id})`,
-        lastAt: sql<string | null>`(select max(${records.occurredAt}) from ${records} where ${records.datasetId} = ${datasets.id})`,
-      })
-      .from(datasets)
-      .leftJoin(users, eq(users.id, datasets.createdBy))
-      .where(
-        q.includeArchived === 'true' || q.includeArchived === '1'
-          ? eq(datasets.workspaceId, ws.id)
-          : and(eq(datasets.workspaceId, ws.id), isNull(datasets.archivedAt)),
-      )
-      .orderBy(asc(datasets.name));
-    // Data-quality issues (runs without a baseline or with an unpriced model) and the last upload per dataset.
-    const ctx = await issueContext(db, ws.id);
-    const issueCounts = new Map<string, number>();
-    for (const r of rows) {
-      if (r.d.kind !== 'agent_runs' || r.count === 0) continue;
-      const conds = recordConditions(r.d.id, { issue: 'missing_baseline' }, ctx, 'agent_runs');
-      const unpriced = recordConditions(r.d.id, { issue: 'unpriced_model' }, ctx, 'agent_runs');
-      const [row] = await db
-        .select({ n: sql<number>`count(*)`.mapWith(Number) })
-        .from(records)
-        .where(or(and(...conds), and(...unpriced)));
-      issueCounts.set(r.d.id, row?.n ?? 0);
-    }
-    const uploads = rows.length
-      ? await db
-          .select({ id: auditEvents.entityId, at: auditEvents.at, actor: users.name, summary: auditEvents.summary })
-          .from(auditEvents)
-          .leftJoin(users, eq(users.id, auditEvents.actorUserId))
-          .where(
-            and(
-              eq(auditEvents.entityType, 'dataset'),
-              eq(auditEvents.action, 'upload'),
-              inArray(
-                auditEvents.entityId,
-                rows.map((r) => r.d.id),
-              ),
-            ),
-          )
-          .orderBy(desc(auditEvents.id))
-      : [];
-    const lastUpload = new Map<string, { at: string; by: string | null }>();
-    for (const u of uploads) if (!lastUpload.has(u.id)) lastUpload.set(u.id, { at: u.at.toISOString(), by: u.actor });
-    return pageList(
-      rows.map((r) => ({
-        ...serializeDataset(r.d),
-        owner: r.owner?.id ? r.owner : null,
-        issue_count: issueCounts.get(r.d.id) ?? 0,
-        last_upload: lastUpload.get(r.d.id) ?? null,
-        in_analysis: !r.d.archivedAt,
-        record_count: r.count,
-        first_at: r.firstAt ? new Date(r.firstAt).toISOString() : null,
-        last_at: r.lastAt ? new Date(r.lastAt).toISOString() : null,
-      })),
-      q,
-    );
+  /** Every dataset across all workspaces, optionally for one workspace (`?workspace=slug|id`). */
+  app.get('/datasets', async (req) => {
+    const q = z.object({ workspace: z.string().max(120).optional() }).parse(req.query);
+    const ws = q.workspace ? await findWorkspace(db, q.workspace) : null;
+    return { items: await datasetSummaries(db, ws ? eq(datasets.workspaceId, ws.id) : undefined) };
   });
 
-  app.post('/workspaces/:id/datasets', async (req, reply) => {
-    const user = requireUser(req);
-    const { id } = z.object({ id: z.string().min(1) }).parse(req.params);
-    const { ws } = await requireWorkspace(db, user, id, 'editor');
+  app.post('/datasets', async (req, reply) => {
     const body = z
       .object({
+        workspace_id: z.string().min(1).max(120),
         name: z.string().trim().min(1).max(120),
         kind: z.enum(['agent_runs', 'direct_tasks']),
         description: z.string().trim().max(1000).default(''),
         source_note: z.string().trim().max(500).default(''),
       })
       .parse(req.body);
-    const created = await db.transaction(async (tx) => {
-      const [d] = await tx
-        .insert(datasets)
-        .values({ workspaceId: ws.id, name: body.name, kind: body.kind, description: body.description, sourceNote: body.source_note, createdBy: user.id })
-        .returning();
-      await audit(tx, {
-        actorUserId: user.id,
-        workspaceId: ws.id,
-        entityType: 'dataset',
-        entityId: d!.id,
-        action: 'create',
-        summary: `Created dataset "${body.name}" (${body.kind === 'agent_runs' ? 'agent runs' : 'direct tasks'})`,
-        diff: { after: { name: body.name, kind: body.kind, description: body.description, source_note: body.source_note } },
-      });
-      return d!;
-    });
+    const ws = await findWorkspace(db, body.workspace_id);
+    const [d] = await db
+      .insert(datasets)
+      .values({ workspaceId: ws.id, name: body.name, kind: body.kind, description: body.description, sourceNote: body.source_note })
+      .returning();
+    logActivity({ workspace: ws.name, kind: 'dataset', summary: `Created dataset "${body.name}" (${body.kind === 'agent_runs' ? 'agent runs' : 'direct tasks'})` });
     reply.status(201);
-    return { ...serializeDataset(created), owner: { id: user.id, name: user.name }, record_count: 0, first_at: null, last_at: null };
+    return { ...serializeDataset(d!), workspace: { id: ws.id, name: ws.name, slug: ws.slug }, issue_count: 0, record_count: 0, first_at: null, last_at: null };
   });
 
   app.get('/datasets/:id', async (req) => {
-    const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset, ws, role } = await datasetContext(db, user, id, 'viewer');
+    const { dataset, ws } = await findDataset(db, id);
     const [stats] = await db
       .select({ n: sql<number>`count(*)`.mapWith(Number), first: min(records.occurredAt), last: max(records.occurredAt) })
       .from(records)
@@ -338,24 +289,20 @@ export async function datasetRoutes(app: FastifyInstance) {
       )
         .filter((r) => r.value !== null)
         .map((r) => ({ value: r.value as string, count: r.n }));
-    const [owner] = dataset.createdBy ? await db.select({ id: users.id, name: users.name }).from(users).where(eq(users.id, dataset.createdBy)) : [];
     return {
       ...serializeDataset(dataset),
-      owner: owner ?? null,
       workspace: { id: ws.id, slug: ws.slug, name: ws.name },
       record_count: stats?.n ?? 0,
       first_at: stats?.first ? new Date(stats.first).toISOString() : null,
       last_at: stats?.last ? new Date(stats.last).toISOString() : null,
       facets: { task_category: await facet(records.taskCategory), model: await facet(records.model), outcome: await facet(records.outcome) },
       fields: fieldsFor(dataset.kind).map((f) => ({ key: f.key, label: f.label, type: f.type, required: f.required[dataset.kind] })),
-      can_edit: ROLE_RANK[role] >= ROLE_RANK.editor && !dataset.archivedAt && !ws.archivedAt,
     };
   });
 
   app.patch('/datasets/:id', async (req) => {
-    const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset, ws } = await datasetContext(db, user, id, 'editor');
+    const { dataset } = await findDataset(db, id);
     const body = z
       .object({
         name: z.string().trim().min(1).max(120).optional(),
@@ -363,63 +310,36 @@ export async function datasetRoutes(app: FastifyInstance) {
         source_note: z.string().trim().max(500).optional(),
       })
       .parse(req.body);
-    const updated = await db.transaction(async (tx) => {
-      const [d] = await tx
-        .update(datasets)
-        .set({
-          name: body.name ?? dataset.name,
-          description: body.description ?? dataset.description,
-          sourceNote: body.source_note ?? dataset.sourceNote,
-          updatedAt: new Date(),
-        })
-        .where(eq(datasets.id, id))
-        .returning();
-      await audit(tx, {
-        actorUserId: user.id,
-        workspaceId: ws.id,
-        entityType: 'dataset',
-        entityId: id,
-        action: 'update',
-        summary: `Updated dataset "${d!.name}"`,
-        diff: changedFields(
-          { name: dataset.name, description: dataset.description, source_note: dataset.sourceNote },
-          { name: body.name, description: body.description, source_note: body.source_note },
-        ),
-      });
-      return d!;
-    });
-    return serializeDataset(updated);
+    const [d] = await db
+      .update(datasets)
+      .set({
+        name: body.name ?? dataset.name,
+        description: body.description ?? dataset.description,
+        sourceNote: body.source_note ?? dataset.sourceNote,
+        updatedAt: new Date(),
+      })
+      .where(eq(datasets.id, id))
+      .returning();
+    return serializeDataset(d!);
   });
 
+  /** Deletes a dataset and its records. */
   app.delete('/datasets/:id', async (req) => {
-    const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset, ws } = await datasetContext(db, user, id, 'editor');
-    const updated = await db.transaction(async (tx) => {
-      const [d] = await tx.update(datasets).set({ archivedAt: new Date(), updatedAt: new Date() }).where(eq(datasets.id, id)).returning();
-      await audit(tx, {
-        actorUserId: user.id,
-        workspaceId: ws.id,
-        entityType: 'dataset',
-        entityId: id,
-        action: 'archive',
-        summary: `Archived dataset "${dataset.name}"`,
-        diff: { before: { archived_at: null }, after: { archived_at: d!.archivedAt?.toISOString() } },
-      });
-      return d!;
-    });
+    const { dataset, ws } = await findDataset(db, id);
+    await db.delete(datasets).where(eq(datasets.id, id));
     invalidateWorkspace(ws.id);
-    return serializeDataset(updated);
+    logActivity({ workspace: ws.name, kind: 'dataset', summary: `Deleted dataset "${dataset.name}"` });
+    return { deleted: serializeDataset(dataset) };
   });
 
   app.post('/datasets/:id/upload/preview', async (req) => {
-    const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset, ws } = await datasetContext(db, user, id, 'editor');
+    const { dataset, ws } = await findDataset(db, id);
     const parsed = await readUpload(req, config.uploadLimitBytes);
     if (parsed.rows.length === 0) throw badRequest('The file has no data rows');
     sweep();
-    const s: StagedUpload = { id: randomUUID(), datasetId: id, userId: user.id, createdAt: Date.now(), ...parsed };
+    const s: StagedUpload = { id: randomUUID(), datasetId: id, createdAt: Date.now(), ...parsed };
     staged.set(s.id, s);
     // Re-use the dataset's last mapping where its columns are present in this file; otherwise suggest one.
     const suggested = suggestMapping(s.columns, dataset.kind);
@@ -438,23 +358,21 @@ export async function datasetRoutes(app: FastifyInstance) {
   });
 
   app.post('/datasets/:id/upload/validate', async (req) => {
-    const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset, ws } = await datasetContext(db, user, id, 'editor');
+    const { dataset, ws } = await findDataset(db, id);
     const body = z.object({ upload_id: z.string().uuid(), mapping: mappingSchema }).parse(req.body);
-    const s = getStaged(body.upload_id, id, user.id);
+    const s = getStaged(body.upload_id, id);
     const ctx = dataset.kind === 'agent_runs' ? await issueContext(db, ws.id) : null;
     return previewPayload(s, body.mapping, dataset.kind, ctx);
   });
 
   app.post('/datasets/:id/upload/commit', async (req) => {
-    const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset, ws } = await datasetContext(db, user, id, 'editor');
+    const { dataset, ws } = await findDataset(db, id);
     const body = z
       .object({ upload_id: z.string().uuid(), mapping: mappingSchema, mode: z.enum(['append', 'replace']).default('append') })
       .parse(req.body);
-    const s = getStaged(body.upload_id, id, user.id);
+    const s = getStaged(body.upload_id, id);
     checkMapping(body.mapping, s.columns, dataset.kind);
 
     const valid: ReturnType<typeof toInsert>[] = [];
@@ -473,30 +391,23 @@ export async function datasetRoutes(app: FastifyInstance) {
       }
       for (let i = 0; i < valid.length; i += 1000) await tx.insert(records).values(valid.slice(i, i + 1000));
       await tx.update(datasets).set({ columnMapping: body.mapping, updatedAt: new Date() }).where(eq(datasets.id, id));
-      await audit(tx, {
-        actorUserId: user.id,
-        workspaceId: ws.id,
-        entityType: 'dataset',
-        entityId: id,
-        action: 'upload',
-        summary: `Uploaded ${valid.length.toLocaleString('en-US')} records to "${dataset.name}" from ${s.filename} (${body.mode}${
-          body.mode === 'replace' ? `, replaced ${removed.toLocaleString('en-US')}` : ''
-        })${rejected.length ? `; ${rejected.length.toLocaleString('en-US')} rows rejected` : ''}`,
-        diff: {
-          before: { column_mapping: dataset.columnMapping, ...(body.mode === 'replace' ? { records: removed } : {}) },
-          after: { column_mapping: body.mapping, filename: s.filename, mode: body.mode, inserted: valid.length, rejected: rejected.length },
-        },
-      });
       return { removed };
     });
     staged.delete(s.id);
     invalidateWorkspace(ws.id);
+    logActivity({
+      workspace: ws.name,
+      kind: 'upload',
+      summary: `Imported ${valid.length.toLocaleString('en-US')} records into "${dataset.name}" from ${s.filename}${
+        body.mode === 'replace' ? ` (replaced ${result.removed.toLocaleString('en-US')})` : ''
+      }${rejected.length ? `; ${rejected.length.toLocaleString('en-US')} rows skipped` : ''}`,
+    });
     return { inserted: valid.length, replaced: result.removed, rejected_count: rejected.length, rejected: rejected.slice(0, 200) };
   });
 
   /**
-   * CSV export. GET exports the whole dataset or the records matching the grid filters
-   * (same query params as the records list); POST `{ids}` exports a selection.
+   * CSV export of the whole dataset or the records matching the grid filters
+   * (same query params as the records list).
    * Extra (unmapped) columns are included, text cells are formula-escaped, and the
    * file re-imports unchanged.
    */
@@ -544,20 +455,18 @@ export async function datasetRoutes(app: FastifyInstance) {
   }
 
   app.get('/datasets/:id/export.csv', async (req, reply) => {
-    const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset, ws } = await datasetContext(db, user, id, 'viewer');
+    const { dataset, ws } = await findDataset(db, id);
     const q = recordFilterQuery.parse(req.query);
     const filtered = Object.values(q).some((v) => v !== undefined && v !== '');
-    const ctx = filtered && dataset.kind === 'agent_runs' ? await issueContext(db, ws.id, q.version) : null;
+    const ctx = filtered && dataset.kind === 'agent_runs' ? await issueContext(db, ws.id) : null;
     return exportCsv(reply, dataset, and(...recordConditions(id, q, ctx, dataset.kind))!, filtered ? '-filtered' : '');
   });
 
   /** A CSV template with the standard headers and two example rows for this dataset kind. */
   app.get('/datasets/:id/template.csv', async (req, reply) => {
-    const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset } = await datasetContext(db, user, id, 'viewer');
+    const { dataset } = await findDataset(db, id);
     const fields = fieldsFor(dataset.kind).map((f) => f.key);
     const examples: Record<string, unknown>[] =
       dataset.kind === 'agent_runs'
@@ -575,13 +484,5 @@ export async function datasetRoutes(app: FastifyInstance) {
     for (const e of examples) stringifier.write(e);
     stringifier.end();
     return reply.send(stringifier);
-  });
-
-  app.post('/datasets/:id/export.csv', async (req, reply) => {
-    const user = requireUser(req);
-    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset } = await datasetContext(db, user, id, 'viewer');
-    const body = z.object({ ids: z.array(z.string().uuid()).min(1).max(5000) }).parse(req.body);
-    return exportCsv(reply, dataset, and(eq(records.datasetId, id), inArray(records.id, body.ids))!, '-selected');
   });
 }

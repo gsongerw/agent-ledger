@@ -4,7 +4,7 @@ import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** Creates the test database if needed and applies migrations once per run. */
+/** Creates the test database if needed and resets it and applies migrations once per run. */
 export default async function setup() {
   const url = process.env.TEST_DATABASE_URL ?? 'postgres://ledger:ledger@localhost:5432/ledger_test';
   const dbName = new URL(url).pathname.slice(1);
@@ -16,6 +16,8 @@ export default async function setup() {
   await admin.end();
 
   const sql = postgres(url, { max: 1, onnotice: () => undefined });
+  // Start from an empty schema so earlier migration histories never get in the way.
+  await sql.unsafe('drop schema if exists drizzle cascade; drop schema if exists public cascade; create schema public;');
   const here = path.dirname(fileURLToPath(import.meta.url));
   await migrate(drizzle(sql), { migrationsFolder: path.join(here, '../drizzle') });
   await sql.end();

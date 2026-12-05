@@ -190,6 +190,9 @@ export function parseDateValue(v: unknown): Date | null {
   else if (/^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) d = new Date(`${s.replace(' ', 'T')}Z`);
   else d = new Date(s);
   if (Number.isNaN(d.getTime())) return null;
+  // Engines roll impossible ISO days over (2026-02-30 → 2026-03-02); refuse them instead.
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (ymd && (+ymd[2]! < 1 || +ymd[2]! > 12 || +ymd[3]! < 1 || +ymd[3]! > new Date(Date.UTC(+ymd[1]!, +ymd[2]!, 0)).getUTCDate())) return null;
   const y = d.getUTCFullYear();
   if (y < 2000 || y > 2100) return null;
   return d;

@@ -9,8 +9,7 @@ export default defineConfig({
     hookTimeout: 60_000,
     env: {
       DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'postgres://ledger:ledger@localhost:5432/ledger_test',
-      AUTH_MODE: 'dev',
-      SESSION_SECRET: 'test-secret-test-secret-test-secret',
+      SEED_ANCHOR_DATE: '2026-11-30',
     },
   },
 });

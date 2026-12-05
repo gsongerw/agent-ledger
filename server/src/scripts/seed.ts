@@ -17,18 +17,16 @@ const { db, sql } = createDb(config.databaseUrl);
 const anchor = process.env.SEED_ANCHOR_DATE ?? new Date().toISOString().slice(0, 10);
 try {
   if (!reset) {
-    const [row] = await db.execute<{ n: number }>(dsql`select count(*)::int as n from organizations`);
+    const [row] = await db.execute<{ n: number }>(dsql`select count(*)::int as n from workspaces`);
     if (row && Number(row.n) > 0) {
       console.log('Database already seeded. Run `pnpm db:seed --reset` to wipe and reseed.');
       process.exit(0);
     }
   }
   const started = Date.now();
-  const data = generateSampleData({ anchorDate: anchor });
-  const counts = await seedDatabase(db, data, { reset });
+  const counts = await seedDatabase(db, generateSampleData({ anchorDate: anchor }), { reset });
   console.log(
-    `Seeded Example Corp (sample data, anchored ${anchor}): ${counts.users} users, ${counts.workspaces} workspaces, ` +
-      `${counts.records.toLocaleString()} records, ${counts.audit} audit events in ${Date.now() - started} ms.`,
+    `Seeded Example Corp sample data (anchored ${anchor}): ${counts.workspaces} workspaces, ${counts.records.toLocaleString()} records in ${Date.now() - started} ms.`,
   );
 } finally {
   await sql.end();

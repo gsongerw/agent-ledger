@@ -1,11 +1,11 @@
-import { and, eq, gte, ilike, inArray, isNull, lt, notInArray, or, sql, type SQL } from 'drizzle-orm';
-import { addDays, resolveParams, UNKNOWN_MODEL_PRICE_KEY } from '@agent-ledger/engine';
+import { and, eq, gte, ilike, isNull, lt, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { addDays, UNKNOWN_MODEL_PRICE_KEY } from '@agent-ledger/engine';
 import { z } from 'zod';
 import type { DB } from '../db/client';
 import { records } from '../db/schema';
 import { isoDay } from '../validation';
 import { badRequest } from '../errors';
-import { latestOrgDefaults, orgDefaultsInput, resolveVersion } from './analysis';
+import { workspaceParams } from './analysis';
 
 export const ISSUES = ['missing_baseline', 'unpriced_model', 'failed', 'any'] as const;
 export type Issue = (typeof ISSUES)[number];
@@ -19,8 +19,6 @@ export const recordFilterQuery = z.object({
   issue: z.enum(ISSUES).optional(),
   from: isoDay.optional(),
   to: isoDay.optional(),
-  /** Model version the issue flags are computed against: approved (default), draft or a version id. */
-  version: z.string().max(60).optional(),
   /** Alternative compact filter: `field:value,field:value` for category/outcome/model. */
   filter: z.string().max(500).optional(),
 });
@@ -33,19 +31,15 @@ export interface IssueContext {
   pricedModels: string[];
   /** An "unknown" fallback price exists, so no model is unpriced. */
   hasFallback: boolean;
-  version: number | null;
 }
 
-/** What "missing baseline" and "unpriced model" mean for a workspace, from its (approved) model version. */
-export async function issueContext(db: DB, workspaceId: string, selector = 'approved'): Promise<IssueContext> {
-  let version = await resolveVersion(db, workspaceId, selector);
-  if (!version && selector === 'approved') version = await resolveVersion(db, workspaceId, 'draft');
-  const params = resolveParams(orgDefaultsInput(await latestOrgDefaults(db)), version?.params ?? null);
+/** What "missing baseline" and "unpriced model" mean for a workspace, from its ROI assumptions. */
+export async function issueContext(db: DB, workspaceId: string): Promise<IssueContext> {
+  const params = await workspaceParams(db, workspaceId);
   return {
     baselineCategories: Object.keys(params.category_baselines),
     pricedModels: Object.keys(params.token_prices).filter((m) => m !== UNKNOWN_MODEL_PRICE_KEY),
     hasFallback: !!params.token_prices[UNKNOWN_MODEL_PRICE_KEY],
-    version: version?.version ?? null,
   };
 }
 
@@ -108,4 +102,3 @@ export function recordIssues(
   return out;
 }
 
-export { inArray };
