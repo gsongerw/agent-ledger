@@ -421,7 +421,9 @@
   background: var(--accent);
 }
 .tabs__trigger:focus-visible {
-  box-shadow: var(--focus-ring);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
 }
 .tabs__count {
   font-size: var(--text-caption);
@@ -1118,4 +1120,115 @@
   line-height: 18px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* ---------------------------------------------------------------- Combobox */
+.combobox .input {
+  text-align: left;
+  padding-right: 28px;
+}
+.combobox__chevron {
+  position: absolute;
+  right: 8px;
+  width: 14px;
+  height: 14px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+.combobox__list {
+  padding: 4px;
+  z-index: 60;
+}
+
+/* ------------------------------------------------------------- CalcPopover */
+.calc-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: 2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  vertical-align: middle;
+}
+.calc-trigger svg {
+  width: 13px;
+  height: 13px;
+}
+.calc-trigger:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.calc-trigger:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.calc-trigger--text {
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline dotted var(--text-tertiary);
+  text-underline-offset: 3px;
+}
+.calc-trigger--text:hover {
+  background: transparent;
+  color: var(--accent-text);
+}
+.calc-pop {
+  z-index: 70;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  padding: 12px 14px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float);
+  font-size: var(--text-ui);
+  line-height: var(--lh-ui);
+  color: var(--text);
+}
+.calc-pop__arrow {
+  fill: var(--bg-raised);
+}
+.calc-pop__title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.calc-pop p {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+}
+.calc-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+}
+.calc-row > span:last-child {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.calc-row--sub {
+  padding-left: 12px;
+  color: var(--text-secondary);
+}
+.calc-row--total {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-weight: 600;
+}
+.calc-pop__link {
+  display: inline-block;
+  margin-top: 8px;
+  font-weight: 500;
 }

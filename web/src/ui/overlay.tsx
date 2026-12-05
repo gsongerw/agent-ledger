@@ -3,7 +3,8 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
 import * as ToastPrimitive from '@radix-ui/react-toast';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import * as PopoverPrimitive from '@radix-ui/react-popover';
+import { AlertCircle, Calculator, CheckCircle2, Info, X } from 'lucide-react';
 import { Button } from './controls';
 
 // ------------------------------------------------------------------ Dialog
@@ -58,6 +59,7 @@ export function ConfirmDialog({
   onConfirm,
   loading,
   danger = true,
+  cancelLabel = 'Cancel',
   children,
 }: {
   open: boolean;
@@ -68,6 +70,7 @@ export function ConfirmDialog({
   onConfirm: () => void;
   loading?: boolean;
   danger?: boolean;
+  cancelLabel?: string;
   children?: ReactNode;
 }) {
   return (
@@ -82,7 +85,7 @@ export function ConfirmDialog({
           {children && <div className="dialog__body">{children}</div>}
           <div className="dialog__footer" style={children ? undefined : { borderTop: 'none', paddingTop: 16 }}>
             <AlertDialog.Cancel asChild>
-              <Button variant="secondary">Cancel</Button>
+              <Button variant="secondary">{cancelLabel}</Button>
             </AlertDialog.Cancel>
             <Button
               variant={danger ? 'danger' : 'primary'}
@@ -133,6 +136,37 @@ export function InfoTip({ label, text, formula }: { label: ReactNode; text: Reac
         {label}
       </span>
     </Tooltip>
+  );
+}
+
+// -------------------------------------------------------------- CalcPopover
+/** "How is this calculated?": a click-open panel with the worked numbers behind a figure. */
+export function CalcPopover({ title, children, triggerLabel }: { title: string; children: ReactNode; triggerLabel?: ReactNode }) {
+  return (
+    <PopoverPrimitive.Root>
+      <PopoverPrimitive.Trigger asChild>
+        <button type="button" className={triggerLabel ? 'calc-trigger calc-trigger--text' : 'calc-trigger'} aria-label={`How is ${title} calculated?`}>
+          {triggerLabel ?? <Calculator aria-hidden />}
+        </button>
+      </PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content className="calc-pop" side="bottom" align="start" sideOffset={6} collisionPadding={12}>
+          <div className="calc-pop__title">How {title.toLowerCase()} is calculated</div>
+          {children}
+          <PopoverPrimitive.Arrow className="calc-pop__arrow" />
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
+  );
+}
+
+/** One line of a worked calculation: label left, number right; `total` draws a rule above. */
+export function CalcRow({ label, value, total, sub }: { label: ReactNode; value: ReactNode; total?: boolean; sub?: boolean }) {
+  return (
+    <div className={`calc-row ${total ? 'calc-row--total' : ''} ${sub ? 'calc-row--sub' : ''}`}>
+      <span>{label}</span>
+      <span className="tnum">{value}</span>
+    </div>
   );
 }
 

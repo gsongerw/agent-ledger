@@ -1,4 +1,17 @@
-import type { Analysis, ModelParams, Period, RoiParams, ScenarioOverrides, Totals, DataWarning, ComparisonRow, AgentRunInput, DirectTaskInput, Change } from '@agent-ledger/engine';
+import type {
+  Analysis,
+  ModelParams,
+  Period,
+  RoiParams,
+  ScenarioOverrides,
+  Totals,
+  DataWarning,
+  ComparisonRow,
+  AgentRunInput,
+  DirectTaskInput,
+  Change,
+  Trend,
+} from '@agent-ledger/engine';
 
 export type OrgRole = 'admin' | 'member';
 export type WorkspaceRole = 'viewer' | 'editor' | 'admin';
@@ -15,6 +28,8 @@ export interface Me {
   user: { id: string; email: string; name: string; org_role: OrgRole };
   memberships: { workspace_id: string; slug: string; name: string; role: WorkspaceRole; archived: boolean }[];
   auth_mode: 'dev' | 'header';
+  /** Production build with dev sign-in explicitly allowed: show the "Demo sign-in enabled" banner. */
+  demo_mode?: boolean;
 }
 
 export interface DevUser {
@@ -38,6 +53,17 @@ export interface Workspace {
   member_count: number;
   approved_version: number | null;
   draft_version: number | null;
+  setup?: { done: number; total: number; steps: SetupStep[] };
+  pending_approval?: { version: number; submitted_to: string | null } | null;
+  last_activity_at?: string | null;
+  last_90d?: { net_usd: number; roi_ratio: number | null } | null;
+}
+
+export interface SetupStep {
+  key: 'admin' | 'agent_dataset' | 'agent_data' | 'direct_data' | 'draft' | 'approved';
+  label: string;
+  done: boolean;
+  optional: boolean;
 }
 
 export interface VersionSummary {
@@ -45,6 +71,8 @@ export interface VersionSummary {
   version: number;
   status: VersionStatus;
   approved_at: string | null;
+  approved_by_name?: string | null;
+  awaiting_approval?: boolean;
 }
 
 export interface DataFreshness {
@@ -65,7 +93,8 @@ export interface WorkspaceAnalysis {
   params: RoiParams | null;
   analysis: Analysis | null;
   previous_totals: Totals | null;
-  data: DataFreshness;
+  trend: Trend | null;
+  data: DataFreshness & { period_agent_runs: number; period_direct_tasks: number };
   computed_ms: number;
 }
 
@@ -82,7 +111,7 @@ export interface Rollup {
     totals: Totals | null;
     previous_totals: Totals | null;
     warnings: DataWarning[];
-    data: DataFreshness;
+    data: DataFreshness & { period_agent_runs?: number; period_direct_tasks?: number };
   }[];
   comparison: (ComparisonRow & { workspace_id: string; workspace_name: string })[];
 }
@@ -109,6 +138,25 @@ export interface ModelVersion {
   created_at: string;
   approved_by: UserRef | null;
   approved_at: string | null;
+  approval_note: string | null;
+  edited_by: UserRef[];
+  awaiting_approval: boolean;
+  submitted_at: string | null;
+  submitted_by: UserRef | null;
+  submitted_to: UserRef | null;
+  submit_note: string | null;
+}
+
+export interface Approval {
+  version_id: string;
+  version: number;
+  workspace: { id: string; slug: string; name: string };
+  submitted_at: string;
+  submitted_by: UserRef | null;
+  submitted_to: UserRef | null;
+  note: string | null;
+  for_me: boolean;
+  can_approve: boolean;
 }
 
 export interface Scenario {
@@ -147,6 +195,7 @@ export interface ModelResponse {
   approved_version_id: string | null;
   scenarios: Scenario[];
   org_defaults: { version: number; labour_rates: LabourRateRow[]; token_prices: TokenPriceRow[] };
+  approvers: { id: string; name: string; org_admin: boolean }[];
   permissions: { can_edit: boolean; can_approve: boolean; can_self_approve: boolean };
 }
 
@@ -172,6 +221,9 @@ export interface Dataset {
   record_count: number;
   first_at: string | null;
   last_at: string | null;
+  issue_count?: number;
+  last_upload?: { at: string; by: string | null } | null;
+  in_analysis?: boolean;
 }
 
 export interface FieldInfo {
@@ -208,6 +260,16 @@ export interface RecordRow {
   human_baseline_minutes: number | null;
   review_minutes: number | null;
   extra: Record<string, unknown> | null;
+  issues?: RecordIssue[];
+}
+
+export type RecordIssue = 'missing_baseline' | 'unpriced_model' | 'failed';
+
+export interface UploadWarning {
+  kind: 'unpriced_model' | 'missing_baseline';
+  value: string;
+  count: number;
+  message: string;
 }
 
 export interface UploadPreview {
@@ -223,6 +285,8 @@ export interface UploadPreview {
     error_count: number;
     errors: { row: number; field: string; column: string | null; value: string | null; message: string }[];
   };
+  warnings: UploadWarning[];
+  mapping_source?: 'remembered' | 'suggested';
 }
 
 export interface CommitResult {
