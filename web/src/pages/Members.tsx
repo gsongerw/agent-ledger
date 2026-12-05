@@ -2,11 +2,12 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Trash2, UserPlus } from 'lucide-react';
 import { api } from '../api/client';
-import { keys, useMe, useMembers } from '../api/queries';
+import { keys, useMe, useMemberCandidates, useMembers } from '../api/queries';
 import type { Member, WorkspaceRole } from '../api/types';
 import { PageHeader } from '../components/PageHeader';
 import { canAdmin, useCurrentWorkspace } from '../components/WorkspaceLayout';
-import { Button, Field, Input, Select } from '../ui/controls';
+import { Button, Field, Select } from '../ui/controls';
+import { Combobox } from '../ui/combobox';
 import { Badge, DataTable, EmptyState, ErrorState, TableSkeleton } from '../ui/display';
 import { ConfirmDialog, useToast } from '../ui/overlay';
 import { fmtDate, initials, plural, ROLE_LABEL } from '../lib/format';
@@ -14,49 +15,82 @@ import { fmtDate, initials, plural, ROLE_LABEL } from '../lib/format';
 const ROLE_OPTIONS = (['viewer', 'editor', 'admin'] as const).map((r) => ({ value: r, label: ROLE_LABEL[r] }));
 
 const PERMISSIONS: { role: WorkspaceRole; summary: string; can: string[] }[] = [
-  { role: 'viewer', summary: 'Reads everything in the workspace.', can: ['Analysis, datasets and records', 'ROI model versions and scenarios', 'Export CSV'] },
-  { role: 'editor', summary: 'Everything a viewer can, plus changes data.', can: ['Create datasets, upload and edit records', 'Edit draft ROI models and scenarios', 'Cannot approve models or manage members'] },
-  { role: 'admin', summary: 'Everything an editor can, plus governance.', can: ['Approve model drafts authored by someone else', 'Add, remove and change members', 'View the workspace activity log'] },
+  {
+    role: 'viewer',
+    summary: 'Reads everything in the workspace.',
+    can: ['Analysis, datasets and records', 'ROI model versions and scenarios', 'Activity feed: model approvals and dataset uploads', 'Export CSV'],
+  },
+  {
+    role: 'editor',
+    summary: 'Everything a viewer can, plus changes data.',
+    can: ['Create datasets, upload and edit records', 'Edit draft ROI models and request approval', 'Cannot approve models or manage members'],
+  },
+  {
+    role: 'admin',
+    summary: 'Everything an editor can, plus governance.',
+    can: ['Approve drafts they did not create or edit (four-eyes)', 'Add, remove and change members', 'Full activity log, including member changes'],
+  },
 ];
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function AddMemberForm({ slug, wsName }: { slug: string; wsName: string }) {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<WorkspaceRole>('editor');
+  const candidates = useMemberCandidates(slug, true);
   const qc = useQueryClient();
   const toast = useToast();
   const m = useMutation({
     mutationFn: () => api.post<Member>(`/workspaces/${slug}/members`, { email: email.trim(), role }),
     onSuccess: async (mem) => {
-      await Promise.all([qc.invalidateQueries({ queryKey: keys.members(slug) }), qc.invalidateQueries({ queryKey: keys.workspace(slug) })]);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: keys.members(slug) }),
+        qc.invalidateQueries({ queryKey: keys.workspace(slug) }),
+        qc.invalidateQueries({ queryKey: ['member-candidates', slug] }),
+      ]);
       toast.success(`Added ${mem.name} to ${wsName} as ${ROLE_LABEL[mem.role]?.toLowerCase()}`);
       setEmail('');
     },
   });
-  const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  const options = (candidates.data?.items ?? []).map((u) => ({ value: u.email, label: u.name, meta: u.email, keywords: u.email }));
+  const trimmed = email.trim();
+  const valid = EMAIL_RE.test(trimmed);
+  const known = options.some((o) => o.value.toLowerCase() === trimmed.toLowerCase());
   return (
     <form
-      className="inline-form"
+      className="add-member"
       aria-label="Add member"
       onSubmit={(e) => {
         e.preventDefault();
         if (valid) m.mutate();
       }}
     >
-      <Field label="Email" htmlFor="member-email" error={m.error?.message} hint="People without an account are created and can sign in through your SSO.">
-        <Input id="member-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" style={{ width: 300 }} />
-      </Field>
-      <Field label="Role" htmlFor="member-role">
-        <Select id="member-role" value={role} onChange={(v) => setRole(v as WorkspaceRole)} options={ROLE_OPTIONS} width={140} />
-      </Field>
-      <div className="field">
-        <span className="field__label" aria-hidden>
-          &nbsp;
-        </span>
+      <div className="add-member__row">
+        <Field label="Person" htmlFor="member-email" error={m.error?.message}>
+          <Combobox
+            id="member-email"
+            freeText
+            value={email}
+            onChange={setEmail}
+            options={options}
+            placeholder="Search people or type an email"
+            width={320}
+            emptyText="Everyone in Example Corp is already a member"
+            extraOption={(q) => (EMAIL_RE.test(q) && !options.some((o) => o.value.toLowerCase() === q.toLowerCase()) ? { value: q, label: `Invite ${q}` } : null)}
+          />
+        </Field>
+        <Field label="Role" htmlFor="member-role">
+          <Select id="member-role" value={role} onChange={(v) => setRole(v as WorkspaceRole)} options={ROLE_OPTIONS} width={140} />
+        </Field>
         <Button type="submit" variant="primary" icon={<UserPlus />} disabled={!valid} loading={m.isPending}>
-          Add member
+          {valid && !known ? 'Invite member' : 'Add member'}
         </Button>
-        <span className="field__hint">&nbsp;</span>
       </div>
+      <p className="field__hint">
+        {valid && !known
+          ? `${trimmed} has no account yet. They are created now and can sign in through your SSO.`
+          : 'Pick someone from Example Corp, or type an email to invite a new person through your SSO.'}
+      </p>
     </form>
   );
 }
@@ -72,7 +106,12 @@ export function MembersPage() {
   const rows = q.data?.items ?? [];
   const adminCount = rows.filter((r) => r.role === 'admin').length;
 
-  const invalidate = () => Promise.all([qc.invalidateQueries({ queryKey: keys.members(ws.slug) }), qc.invalidateQueries({ queryKey: keys.workspace(ws.slug) }), qc.invalidateQueries({ queryKey: keys.me })]);
+  const invalidate = () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: keys.members(ws.slug) }),
+      qc.invalidateQueries({ queryKey: keys.workspace(ws.slug) }),
+      qc.invalidateQueries({ queryKey: keys.me }),
+    ]);
   const setRole = useMutation({
     mutationFn: ({ m, role }: { m: Member; role: WorkspaceRole }) => api.patch<Member>(`/workspaces/${ws.slug}/members/${m.user_id}`, { role }),
     onSuccess: async (mem) => {
@@ -173,7 +212,12 @@ export function MembersPage() {
                   );
                 },
               },
-              { key: 'org', header: 'Org role', sortValue: (r) => r.org_role, cell: (r) => (r.org_role === 'admin' ? <Badge tone="outline">Org admin</Badge> : <span className="muted">Member</span>) },
+              {
+                key: 'org',
+                header: 'Org role',
+                sortValue: (r) => r.org_role,
+                cell: (r) => (r.org_role === 'admin' ? <Badge tone="outline">Org admin</Badge> : <span className="muted">Member</span>),
+              },
               { key: 'added', header: 'Added', sortValue: (r) => r.added_at ?? '', cell: (r) => <span className="muted">{fmtDate(r.added_at)}</span> },
               ...(admin
                 ? [
