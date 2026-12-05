@@ -7,6 +7,7 @@ import {
   LabelList,
   Line,
   LineChart,
+  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip as RTooltip,
@@ -324,11 +325,14 @@ export function HBarChart({
   format,
   color,
   tooltipLabel,
+  onSelect,
 }: {
   data: HBarDatum[];
   format: (v: number) => string;
   color?: string;
   tooltipLabel: string;
+  /** Click-through (drill-down) for a bar. */
+  onSelect?: (label: string) => void;
 }) {
   const colors = useChartColors();
   const fill = color ?? colors.c1;
@@ -349,7 +353,14 @@ export function HBarChart({
             return <TooltipCard title={row.label} rows={[{ label: tooltipLabel, value: row.value === null ? 'No approved model' : format(row.v), color: row.v < 0 ? colors.negative : fill }]} />;
           }}
         />
-        <Bar dataKey="v" maxBarSize={20} shape={<HBarShape />} isAnimationActive={false}>
+        <Bar
+          dataKey="v"
+          maxBarSize={20}
+          shape={<HBarShape />}
+          isAnimationActive={false}
+          cursor={onSelect ? 'pointer' : undefined}
+          onClick={onSelect ? (d: { label?: string }) => d.label && onSelect(d.label) : undefined}
+        >
           {rows.map((r) => (
             <Cell key={r.label} fill={r.v < 0 ? colors.negative : fill} />
           ))}
@@ -419,6 +430,158 @@ export function GroupedHBarChart({
           </Bar>
         ))}
       </BarChart>
+    </ResponsiveContainer>
+  );
+}
+
+// ----------------------------------------------------------- trend chart
+export interface TrendPoint {
+  key: string;
+  /** Axis tick label. */
+  tick: string;
+  /** Tooltip heading. */
+  title: string;
+  in_period: boolean;
+  partial: boolean;
+  values: Record<string, number>;
+  /** Run-rate projection for a partial bucket. */
+  projected: Record<string, number> | null;
+}
+
+/**
+ * Value / cost / net over calendar buckets. Buckets before the selected period are
+ * context (faded lines, unshaded); the period is shaded. A partial last bucket is
+ * drawn as a dashed segment to a hollow "projected" point at the run rate so far,
+ * so an incomplete week never reads as a collapse.
+ */
+export function TrendChart({
+  points,
+  series,
+  format,
+  formatTooltipValue,
+}: {
+  points: TrendPoint[];
+  series: LineSeries[];
+  format: (v: number) => string;
+  formatTooltipValue: (v: number) => string;
+}) {
+  const colors = useChartColors();
+  const firstIn = points.findIndex((p) => p.in_period);
+  const lastFull = (() => {
+    for (let i = points.length - 1; i >= 0; i--) if (!points[i]!.partial) return i;
+    return -1;
+  })();
+  const partialIdx = points.findIndex((p) => p.partial && p.projected);
+  const rows = points.map((p, i) => {
+    const r: Record<string, unknown> = { key: p.key, tick: p.tick };
+    for (const s of series) {
+      const v = p.values[s.key] ?? 0;
+      r[`${s.key}__ctx`] = !p.in_period || i === firstIn ? (p.partial ? null : v) : null;
+      r[`${s.key}__main`] = p.in_period && !p.partial ? v : null;
+      r[`${s.key}__proj`] = i === partialIdx ? (p.projected?.[s.key] ?? null) : partialIdx >= 0 && i === lastFull ? v : null;
+    }
+    return r;
+  });
+  const lastIdx = points.length - 1;
+  const labelIdx = partialIdx >= 0 ? partialIdx : lastIdx;
+  const anyNeg = points.some((p) => Object.values(p.values).some((v) => v < 0) || Object.values(p.projected ?? {}).some((v) => v < 0));
+  const endLabel = (s: LineSeries, key: string) => (
+    <LabelList
+      dataKey={key}
+      content={(props) => {
+        const { x, y, index } = props as { x: number; y: number; index: number };
+        if (index !== labelIdx || x === undefined || y === undefined) return null;
+        return (
+          <text x={x + 10} y={y} dy={4} fill={colors.text} fontSize={12} fontWeight={500}>
+            {s.label}
+          </text>
+        );
+      }}
+    />
+  );
+  return (
+    <ResponsiveContainer width="100%" height="100%">
+      <LineChart data={rows} margin={{ top: 12, right: 72, bottom: 0, left: 4 }}>
+        <CartesianGrid vertical={false} stroke={colors.grid} />
+        {firstIn >= 0 && (
+          <ReferenceArea x1={points[firstIn]!.key} x2={points[lastIdx]!.key} fill={colors.grid} fillOpacity={0.35} stroke="none" ifOverflow="extendDomain" />
+        )}
+        <XAxis dataKey="key" {...axisProps(colors)} tickFormatter={(k: string) => points.find((p) => p.key === k)?.tick ?? k} interval="preserveStartEnd" minTickGap={20} />
+        <YAxis {...axisProps(colors)} axisLine={false} tickFormatter={format} width={56} />
+        {anyNeg && <ReferenceLine y={0} stroke={colors.axis} />}
+        <RTooltip
+          cursor={{ stroke: colors.axis, strokeWidth: 1 }}
+          content={(p: TooltipProps<number, string>) => {
+            if (!p.active || !p.payload?.length) return null;
+            const key = (p.payload[0]!.payload as { key: string }).key;
+            const pt = points.find((x) => x.key === key);
+            if (!pt) return null;
+            const rowsOut: TooltipRow[] = series.map((s) => ({ label: s.label, color: s.color, value: formatTooltipValue(pt.values[s.key] ?? 0) }));
+            if (pt.projected) {
+              series.forEach((s, i) =>
+                rowsOut.push({ label: `${s.label}, projected`, value: formatTooltipValue(pt.projected![s.key] ?? 0), separatorBefore: i === 0 }),
+              );
+            }
+            return <TooltipCard title={pt.title} rows={rowsOut} />;
+          }}
+        />
+        {series.map((s) => (
+          <Line
+            key={`${s.key}__ctx`}
+            type="linear"
+            dataKey={`${s.key}__ctx`}
+            stroke={s.color}
+            strokeOpacity={0.4}
+            strokeWidth={2}
+            dot={false}
+            activeDot={false}
+            connectNulls={false}
+            isAnimationActive={false}
+            legendType="none"
+          />
+        ))}
+        {series.map((s) => (
+          <Line
+            key={`${s.key}__main`}
+            type="linear"
+            dataKey={`${s.key}__main`}
+            name={s.label}
+            stroke={s.color}
+            strokeWidth={2}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            dot={false}
+            activeDot={{ r: 4, fill: s.color, stroke: colors.surface, strokeWidth: 2 }}
+            connectNulls={false}
+            isAnimationActive={false}
+          >
+            {partialIdx < 0 && endLabel(s, `${s.key}__main`)}
+          </Line>
+        ))}
+        {partialIdx >= 0 &&
+          series.map((s) => (
+            <Line
+              key={`${s.key}__proj`}
+              type="linear"
+              dataKey={`${s.key}__proj`}
+              stroke={s.color}
+              strokeWidth={2}
+              strokeDasharray="4 4"
+              connectNulls
+              isAnimationActive={false}
+              activeDot={false}
+              dot={(props: { cx?: number; cy?: number; index?: number }) =>
+                props.index === partialIdx && props.cx !== undefined && props.cy !== undefined ? (
+                  <circle key={`${s.key}-proj-dot`} cx={props.cx} cy={props.cy} r={4} fill={colors.surface} stroke={s.color} strokeWidth={2} />
+                ) : (
+                  <g key={`${s.key}-${props.index}`} />
+                )
+              }
+            >
+              {endLabel(s, `${s.key}__proj`)}
+            </Line>
+          ))}
+      </LineChart>
     </ResponsiveContainer>
   );
 }

@@ -1,17 +1,17 @@
 import type { ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Download, TriangleAlert, Layers, CalendarDays } from 'lucide-react';
-import { useMe, useRollup } from '../api/queries';
+import { Link, useNavigate } from 'react-router-dom';
+import { Download, TriangleAlert, Layers, CalendarDays, ChevronRight } from 'lucide-react';
+import { useApprovals, useMe, useRollup, useWorkspaces } from '../api/queries';
 import type { Rollup } from '../api/types';
 import { PageHeader, MetaItem } from '../components/PageHeader';
 import { PeriodPicker } from '../components/PeriodPicker';
 import { buildKpis, ComparisonTable } from '../components/analysisBits';
 import { ChartFrame, GroupedHBarChart, HBarChart, Legend, useChartColors } from '../components/charts/Charts';
 import { usePeriodState } from '../lib/urlState';
-import { count, fmtPeriod, hours, money, moneyFull, pct, ratio, relativeTime } from '../lib/format';
+import { count, fmtPeriod, hours, money, moneyFull, pct, plural, ratio, relativeTime } from '../lib/format';
 import { presetLabel } from '../lib/period';
 import { Button } from '../ui/controls';
-import { Badge, DataTable, EmptyState, ErrorState, KpiStrip, ModelChip, TableSkeleton, type Column } from '../ui/display';
+import { Badge, Banner, DataTable, EmptyState, ErrorState, KpiStrip, ModelChip, TableSkeleton, type Column } from '../ui/display';
 import { Tooltip } from '../ui/overlay';
 
 type Row = Rollup['workspaces'][number];
@@ -38,6 +38,11 @@ export function OverviewPage() {
   const colors = useChartColors();
   const data = q.data;
   const stale = q.isFetching && !q.isLoading;
+  const approvals = useApprovals();
+  const workspaces = useWorkspaces();
+  const wsById = new Map((workspaces.data?.items ?? []).map((w) => [w.id, w]));
+  const mine = (approvals.data?.items ?? []).filter((a) => a.can_approve);
+  const openRow = (r: Row) => navigate(`/w/${r.workspace.slug}${r.status === 'ok' ? '' : '?model=draft'}`);
 
   const exportCsv = () => {
     if (!data) return;
@@ -68,11 +73,14 @@ export function OverviewPage() {
       key: 'ws',
       header: 'Workspace',
       sticky: true,
-      cell: (r) => <span className="cell-main">{r.workspace.name}</span>,
+      cell: (r) => (
+        <span className="cell-main" title={r.workspace.business_unit ? `Business unit: ${r.workspace.business_unit}` : undefined}>
+          {r.workspace.name}
+        </span>
+      ),
       sortValue: (r) => r.workspace.name,
       footer: `Total · ${data?.included_workspaces ?? 0} with approved models`,
     },
-    { key: 'bu', header: 'Business unit', cell: (r) => <span className="muted">{r.workspace.business_unit || '—'}</span>, sortValue: (r) => r.workspace.business_unit },
     ...(
       [
         ['runs', 'Runs', (t) => count(t.runs), (t) => t.runs],
@@ -88,42 +96,27 @@ export function OverviewPage() {
         key,
         header,
         numeric: true,
-        cell: (r) => (r.totals ? render(r.totals) : i === 0 ? <span className="subtle">No approved model</span> : <span className="subtle">—</span>),
+        cell: (r) =>
+          r.totals ? (
+            render(r.totals)
+          ) : i === 0 ? (
+            <span className="subtle" title="Runs recorded in the period; not valued until a model is approved">
+              {count(r.data.period_agent_runs ?? 0)}
+            </span>
+          ) : (
+            <span className="subtle">—</span>
+          ),
         sortValue: (r) => (r.totals ? sort(r.totals) : null),
         footer: total ? render(total) : undefined,
       }),
     ),
-    { key: 'model', header: 'Model', cell: (r) => <ModelChip version={r.model_version} /> },
     {
-      key: 'fresh',
-      header: 'Data freshness',
+      key: 'status',
+      header: 'Status',
       cell: (r) => (
-        <Tooltip content={r.data.last_record_at ? `Latest record ${new Date(r.data.last_record_at).toLocaleString()}` : 'No records yet'}>
-          <span className="muted" tabIndex={0}>
-            {r.data.last_record_at ? relativeTime(r.data.last_record_at) : 'No data'}
-          </span>
-        </Tooltip>
+        <StatusCell r={r} pendingVersion={wsById.get(r.workspace.id)?.pending_approval?.version ?? null} draftVersion={wsById.get(r.workspace.id)?.draft_version ?? null} />
       ),
-      sortValue: (r) => r.data.last_record_at,
-    },
-    {
-      key: 'warn',
-      header: 'Warnings',
-      numeric: true,
-      cell: (r) =>
-        r.warnings.length ? (
-          <Tooltip content={r.warnings.map((w) => w.message).join(' ')}>
-            <span tabIndex={0}>
-              <Badge tone="warning">
-                <TriangleAlert aria-hidden />
-                {r.warnings.length}
-              </Badge>
-            </span>
-          </Tooltip>
-        ) : (
-          <span className="subtle">None</span>
-        ),
-      sortValue: (r) => r.warnings.length,
+      sortValue: (r) => (r.status === 'ok' ? r.warnings.length : 100),
     },
   ];
 
@@ -162,7 +155,23 @@ export function OverviewPage() {
 
       {q.error && <ErrorState error={q.error} onRetry={() => q.refetch()} />}
 
-      {noWorkspaces ? (
+      {mine.length > 0 && (
+        <Banner tone="info" title={`${plural(mine.length, 'model version')} ${mine.length === 1 ? 'is' : 'are'} waiting for your approval`}>
+          <span data-testid="approvals-banner">
+            {mine.map((a, i) => (
+              <span key={a.version_id}>
+                {i > 0 && ' · '}
+                <Link to={`/w/${a.workspace.slug}/model?review=1`}>
+                  {a.workspace.name} v{a.version}
+                </Link>
+                {a.submitted_by ? ` from ${a.submitted_by.name}` : ''}
+              </span>
+            ))}
+          </span>
+        </Banner>
+      )}
+
+      {q.error && !data ? null : noWorkspaces ? (
         <EmptyState
           title={isAdmin ? 'No workspaces yet' : 'You are not in any workspace yet'}
           actions={
@@ -179,7 +188,10 @@ export function OverviewPage() {
         </EmptyState>
       ) : (
         <>
-          <KpiStrip items={buildKpis(total, data?.previous_totals, period)} loading={q.isLoading} />
+          <KpiStrip
+            items={buildKpis(total, data?.previous_totals, period, { preset, source: `Approved models in ${data?.included_workspaces ?? 0} workspaces` })}
+            loading={q.isLoading}
+          />
 
           <section className="section">
             <div className="section__head">
@@ -191,16 +203,60 @@ export function OverviewPage() {
             {q.isLoading ? (
               <TableSkeleton rows={4} cols={10} />
             ) : (
-              <DataTable
-                caption="Workspace roll-up"
-                rows={data?.workspaces ?? []}
-                rowKey={(r) => r.workspace.id}
-                columns={columns}
-                initialSort={{ key: 'net', dir: 'desc' }}
-                onRowClick={(r) => navigate(`/w/${r.workspace.slug}${r.status === 'ok' ? '' : '?model=draft'}`)}
-                rowLabel={(r) => `Open ${r.workspace.name} analysis`}
-                footer
-              />
+              <>
+                <div className="only-wide">
+                  <DataTable
+                    caption="Workspace roll-up"
+                    rows={data?.workspaces ?? []}
+                    rowKey={(r) => r.workspace.id}
+                    columns={columns}
+                    initialSort={{ key: 'net', dir: 'desc' }}
+                    onRowClick={openRow}
+                    rowLabel={(r) => `Open ${r.workspace.name} analysis`}
+                    footer
+                  />
+                </div>
+                <ul className="only-narrow stack-list" aria-label="Workspace roll-up">
+                  {[...(data?.workspaces ?? [])]
+                    .sort((a, b) => (b.totals?.net_usd ?? -Infinity) - (a.totals?.net_usd ?? -Infinity))
+                    .map((r) => (
+                      <li key={r.workspace.id}>
+                        <Link to={`/w/${r.workspace.slug}${r.status === 'ok' ? '' : '?model=draft'}`} className="stack-list__item">
+                          <span className="stack-list__head">
+                            <span className="cell-main">{r.workspace.name}</span>
+                            <ChevronRight aria-hidden />
+                          </span>
+                          {r.totals ? (
+                            <span className="stack-list__stats">
+                              <span>
+                                <span className="subtle">Net</span> <span className={r.totals.net_usd < 0 ? 'neg tnum' : 'tnum'}>{money(r.totals.net_usd)}</span>
+                              </span>
+                              <span>
+                                <span className="subtle">ROI</span> <span className="tnum">{ratio(r.totals.roi_ratio)}</span>
+                              </span>
+                              <span>
+                                <span className="subtle">Runs</span> <span className="tnum">{count(r.totals.runs)}</span>
+                              </span>
+                            </span>
+                          ) : null}
+                          <StatusCell
+                            r={r}
+                            pendingVersion={wsById.get(r.workspace.id)?.pending_approval?.version ?? null}
+                            draftVersion={wsById.get(r.workspace.id)?.draft_version ?? null}
+                          />
+                        </Link>
+                      </li>
+                    ))}
+                  {total && (
+                    <li className="stack-list__total">
+                      <span className="cell-main">Total · {data?.included_workspaces ?? 0} with approved models</span>
+                      <span className="tnum">
+                        Net {money(total.net_usd)} · ROI {ratio(total.roi_ratio)}
+                      </span>
+                    </li>
+                  )}
+                </ul>
+              </>
             )}
           </section>
 
@@ -229,6 +285,10 @@ export function OverviewPage() {
                     .map((w) => ({ label: w.workspace.name, value: w.totals?.net_usd ?? null }))}
                   format={(v) => money(v)}
                   tooltipLabel="Net value"
+                  onSelect={(label) => {
+                    const r = data.workspaces.find((w) => w.workspace.name === label);
+                    if (r) openRow(r);
+                  }}
                 />
               </ChartFrame>
 
@@ -260,12 +320,48 @@ export function OverviewPage() {
           )}
           {data && okRows.length === 0 && data.workspaces.length > 0 && (
             <EmptyState title="No workspace has an approved ROI model yet">
-              Numbers appear here once a workspace admin approves a model version. Open a workspace and review its draft model.
+              The table above shows the runs recorded so far. Numbers appear once a workspace admin approves a model version: open a workspace and review its draft model
+              {mine.length ? ', or approve one of the drafts waiting for you' : ''}.
             </EmptyState>
           )}
           {data && <p className="caption subtle">Seeded workspaces contain sample data generated for demonstration.</p>}
         </>
       )}
     </div>
+  );
+}
+
+/** Model status, warnings and data freshness in one cell, so the roll-up fits without horizontal scrolling. */
+function StatusCell({ r, pendingVersion, draftVersion }: { r: Row; pendingVersion: number | null; draftVersion: number | null }) {
+  const fresh = r.data.last_record_at ? `Data ${relativeTime(r.data.last_record_at)}` : 'No data yet';
+  if (r.status !== 'ok') {
+    return (
+      <span className="status-cell">
+        <Badge tone="outline">No approved model</Badge>
+        <span className="caption subtle status-cell__note">{pendingVersion ? `Draft v${pendingVersion} awaiting approval` : draftVersion ? `Draft v${draftVersion} in progress` : 'No draft yet'}</span>
+        <span className="caption subtle status-cell__note">{fresh}</span>
+      </span>
+    );
+  }
+  return (
+    <span className="status-cell">
+      <ModelChip version={r.model_version} />
+      {r.warnings.length > 0 && (
+        <Tooltip content={r.warnings.map((w) => w.message).join(' ')}>
+          <span tabIndex={0} onClick={(e) => e.stopPropagation()}>
+            <Badge tone="warning">
+              <TriangleAlert aria-hidden />
+              {plural(r.warnings.length, 'warning')}
+            </Badge>
+          </span>
+        </Tooltip>
+      )}
+      <Tooltip content={r.data.last_record_at ? `Latest record ${new Date(r.data.last_record_at).toLocaleString()}` : 'No records yet'}>
+        <span className="caption subtle status-cell__note" tabIndex={0}>
+          {fresh}
+        </span>
+      </Tooltip>
+      {pendingVersion ? <span className="caption status-cell__note status-cell__pending">v{pendingVersion} awaiting approval</span> : null}
+    </span>
   );
 }

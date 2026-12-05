@@ -4,10 +4,12 @@ import { useAnalysis, useDatasets } from '../api/queries';
 import { PageHeader, MetaItem } from '../components/PageHeader';
 import { PeriodPicker } from '../components/PeriodPicker';
 import { ModelSelector } from '../components/ModelSelector';
-import { canEdit, useCurrentWorkspace } from '../components/WorkspaceLayout';
+import { canAdmin, canEdit, useCurrentWorkspace } from '../components/WorkspaceLayout';
+import { SetupChecklist } from '../components/SetupChecklist';
 import { BreakdownTable, buildKpis, ComparisonTable, DataQualityPanel, TrendSection } from '../components/analysisBits';
 import { useParamState, usePeriodState } from '../lib/urlState';
-import { count, fmtDate, fmtPeriod, relativeTime } from '../lib/format';
+import { fmtDate, fmtPeriod, plural, relativeTime } from '../lib/format';
+import { qs } from '../api/client';
 import { presetLabel } from '../lib/period';
 import { Button } from '../ui/controls';
 import { EmptyState, ErrorState, KpiStrip, ModelChip, Skeleton, TableSkeleton } from '../ui/display';
@@ -23,6 +25,20 @@ export function AnalysisPage() {
   const a = q.data;
   const stale = q.isFetching && !q.isLoading;
   const noData = datasets.data && datasets.data.items.length === 0;
+  // Drill-down target: the agent-runs dataset behind the analysis (the largest if there are several).
+  const agentDataset = (datasets.data?.items ?? []).filter((d) => d.kind === 'agent_runs' && !d.archived_at).sort((x, y) => y.record_count - x.record_count)[0];
+  const recordsHref = (params: Record<string, string>) => (agentDataset ? `/w/${ws.slug}/datasets/${agentDataset.id}${qs({ ...params, from: period.from, to: period.to })}` : null);
+  const kpiCtx = a
+    ? {
+        preset,
+        source: a.model_version
+          ? `${a.model_version.status === 'approved' ? 'Approved' : 'Draft'} model v${a.model_version.version}${a.scenario ? ` · ${a.scenario.name} scenario` : ''}`
+          : undefined,
+        orgDefaultsVersion: a.org_defaults_version,
+        recordsHref: recordsHref({}),
+        issuesHref: recordsHref({ issue: 'missing_baseline' }),
+      }
+    : { preset };
 
   return (
     <div className="page">
@@ -46,7 +62,9 @@ export function AnalysisPage() {
             {a && (
               <>
                 <MetaItem icon={<Database aria-hidden />}>
-                  {count(a.data.agent_runs)} agent runs · {count(a.data.direct_tasks)} direct tasks
+                  <span data-testid="period-counts">
+                    In period: {plural(a.data.period_agent_runs ?? 0, 'agent run')} · {plural(a.data.period_direct_tasks ?? 0, 'direct task')}
+                  </span>
                 </MetaItem>
                 <MetaItem icon={<Clock aria-hidden />}>
                   Data through {fmtDate(a.data.last_record_at)} · updated {relativeTime(a.data.last_updated_at)}
@@ -60,18 +78,13 @@ export function AnalysisPage() {
       <div className="toolbar" role="group" aria-label="Analysis filters">
         <PeriodPicker preset={preset} period={period} onChange={setPreset} />
         <span className="toolbar__spacer" />
-        <ModelSelector
-          slug={ws.slug}
-          modelVersion={modelVersion}
-          scenario={scenario}
-          onModelVersion={(v) => setModelVersion(v)}
-          onScenario={(v) => setScenario(v || null)}
-        />
+        <ModelSelector slug={ws.slug} modelVersion={modelVersion} scenario={scenario} onModelVersion={(v) => setModelVersion(v)} onScenario={(v) => setScenario(v || null)} />
       </div>
 
       {q.error && <ErrorState error={q.error} onRetry={() => q.refetch()} />}
+      {ws.setup && <SetupChecklist setup={ws.setup} slug={ws.slug} canEdit={canEdit(ws)} canAdmin={canAdmin(ws)} />}
 
-      {noData ? (
+      {q.error && !a ? null : noData ? (
         <EmptyState
           title="No data in this workspace yet"
           actions={
@@ -109,12 +122,15 @@ export function AnalysisPage() {
             </>
           }
         >
-          Numbers on this page come from the workspace's approved ROI model, so leadership sees governed figures. A workspace admin can approve the current draft
-          from the ROI model page.
+          Numbers on this page come from the workspace's approved ROI model, so leadership sees governed figures.{' '}
+          {ws.pending_approval
+            ? `Draft v${ws.pending_approval.version} is awaiting approval${ws.pending_approval.submitted_to ? ` from ${ws.pending_approval.submitted_to}` : ''}.`
+            : 'A workspace admin can approve the current draft from the ROI model page.'}
+          {a.data.period_agent_runs ? ` ${plural(a.data.period_agent_runs, 'agent run')} recorded in this period are waiting to be valued.` : ''}
         </EmptyState>
       ) : (
         <>
-          <KpiStrip items={buildKpis(a?.analysis?.totals, a?.previous_totals, period)} loading={q.isLoading} />
+          <KpiStrip items={buildKpis(a?.analysis?.totals, a?.previous_totals, period, kpiCtx)} loading={q.isLoading} />
           {q.isLoading || !a?.analysis ? (
             <>
               <Skeleton height={260} />
@@ -122,7 +138,7 @@ export function AnalysisPage() {
             </>
           ) : (
             <>
-              <TrendSection months={a.analysis.by_month} stale={stale} />
+              {a.trend && <TrendSection trend={a.trend} stale={stale} periodLabel={presetLabel(preset)} />}
               <DataQualityPanel warnings={a.analysis.warnings} slug={ws.slug} excluded={a.analysis.excluded_count} canFix={canEdit(ws)} />
               <BreakdownTable
                 title="By task category"
@@ -130,26 +146,38 @@ export function AnalysisPage() {
                 rows={a.analysis.by_category}
                 keyHeader="Task category"
                 total={a.analysis.totals}
+                drill={(r) => recordsHref({ category: r.key })}
               />
               <section className="section">
                 <div className="section__head">
                   <div className="section__titles">
                     <h2>Agent vs direct</h2>
                     <p className="section__desc">
-                      For categories done both ways in this period: what a successful task costs and how much human time it takes. Based on {count(a.analysis.direct.tasks)} direct
-                      tasks.
+                      For categories done both ways in this period: what a successful task costs and how much human time it takes, from{' '}
+                      {plural(
+                        a.analysis.comparison.reduce((n, c) => n + c.agent_runs, 0),
+                        'agent run',
+                      )}{' '}
+                      and {plural(a.analysis.direct.tasks, 'direct task')}.
                     </p>
                   </div>
                 </div>
                 {a.analysis.comparison.length ? (
-                  <ComparisonTable rows={a.analysis.comparison} />
+                  <ComparisonTable rows={a.analysis.comparison} addBaselineHref={canEdit(ws) ? (c) => `/w/${ws.slug}/model?addBaseline=${encodeURIComponent(c)}` : undefined} />
                 ) : (
                   <EmptyState title="No overlapping categories">
                     Upload a <Link to={`/w/${ws.slug}/datasets`}>direct tasks dataset</Link> with the same task categories as your agent runs to compare the two.
                   </EmptyState>
                 )}
               </section>
-              <BreakdownTable title="By model" description="Token cost differs by model; review and rework time follow the task category." rows={a.analysis.by_model} keyHeader="Model" total={a.analysis.totals} />
+              <BreakdownTable
+                title="By model"
+                description="Token cost differs by model; review and rework time follow the task category."
+                rows={a.analysis.by_model}
+                keyHeader="Model"
+                total={a.analysis.totals}
+                drill={(r) => recordsHref({ model: r.key })}
+              />
               <p className="caption subtle">
                 Computed in {a.computed_ms} ms by the ROI engine from {a.model_version ? `model v${a.model_version.version}` : 'the selected model'}
                 {a.scenario ? ` with the "${a.scenario.name}" scenario` : ''}. Seeded data is sample data generated for demonstration.

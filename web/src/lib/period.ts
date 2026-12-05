@@ -36,10 +36,21 @@ export function resolvePeriod(preset: PeriodPreset, custom?: { from?: string | n
   }
 }
 
-/** "vs prev 90 days" */
-export function comparisonLabel(p: Period): string {
+const short = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const shortY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+
+/**
+ * What the KPI deltas compare against. Rolling windows read "vs prev 90 days"; to-date
+ * and custom periods name the exact prior window ("vs Jan 26 – Dec 31, 2025"), because
+ * "previous 339 days" for a year-to-date period means nothing to a reader.
+ */
+export function comparisonLabel(p: Period, preset?: PeriodPreset): string {
   const prev = previousPeriod(p);
-  return `vs prev ${daysInPeriod(prev)} days`;
+  const days = daysInPeriod(prev);
+  if (preset === '30d' || preset === '90d' || (!preset && (days === 30 || days === 90))) return `vs prev ${days} days`;
+  const d = (iso: string) => new Date(`${iso}T00:00:00Z`);
+  const sameYear = prev.from.slice(0, 4) === prev.to.slice(0, 4);
+  return `vs ${(sameYear ? short : shortY).format(d(prev.from))} – ${shortY.format(d(prev.to))}`;
 }
 
 export function presetLabel(preset: PeriodPreset): string {
