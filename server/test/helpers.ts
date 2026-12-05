@@ -15,6 +15,8 @@ export interface TestCtx {
   close: () => Promise<void>;
   users: Record<string, string>;
   login: (name: string) => Promise<string>;
+  /** A new, uncached session (for tests that log out or expire it). */
+  freshLogin: (name: string) => Promise<string>;
 }
 
 export async function setupApp(opts: { authMode?: 'dev' | 'header'; seed?: boolean } = {}): Promise<TestCtx> {
@@ -28,17 +30,26 @@ export async function setupApp(opts: { authMode?: 'dev' | 'header'; seed?: boole
     for (const u of res.json().items as { id: string; name: string }[]) users[u.name.split(' ')[0]!.toLowerCase()] = u.id;
   }
   const cookies = new Map<string, string>();
+  const freshLogin = async (name: string) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/dev-login',
+        payload: { userId: users[name] },
+        headers: { 'sec-fetch-site': 'same-origin' },
+      });
+      const set = res.cookies.find((c) => c.name === 'al_session');
+      if (!set) throw new Error(`login failed for ${name}: ${res.body}`);
+      return `al_session=${set.value}`;
+  };
   return {
     app,
     db,
     users,
+    freshLogin,
     login: async (name: string) => {
       const cached = cookies.get(name);
       if (cached) return cached;
-      const res = await app.inject({ method: 'POST', url: '/api/v1/auth/dev-login', payload: { userId: users[name] } });
-      const set = res.cookies.find((c) => c.name === 'al_session');
-      if (!set) throw new Error(`login failed for ${name}: ${res.body}`);
-      const cookie = `al_session=${set.value}`;
+      const cookie = await freshLogin(name);
       cookies.set(name, cookie);
       return cookie;
     },
@@ -62,7 +73,8 @@ export async function call(
     method,
     url: `/api/v1${url}`,
     payload: payload as never,
-    headers: { ...(cookie ? { cookie } : {}), ...headers },
+    // Browsers send Sec-Fetch-Site on every request; the CSRF guard requires it (or Origin) on writes.
+    headers: { ...(cookie ? { cookie } : {}), ...(headers.origin ? {} : { 'sec-fetch-site': 'same-origin' }), ...headers },
   });
 }
 

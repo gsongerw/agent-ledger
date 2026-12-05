@@ -28,6 +28,14 @@ export interface BuildOptions {
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+function hasNul(v: unknown, depth = 0): boolean {
+  if (depth > 20) return false;
+  if (typeof v === 'string') return v.includes('\u0000');
+  if (Array.isArray(v)) return v.some((x) => hasNul(x, depth + 1));
+  if (v && typeof v === 'object') return Object.entries(v).some(([k, x]) => k.includes('\u0000') || hasNul(x, depth + 1));
+  return false;
+}
+
 export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance> {
   const config = opts.config ?? loadConfig();
   const db = opts.db ?? createDb(config.databaseUrl).db;
@@ -35,7 +43,7 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
   const app = Fastify({
     logger: opts.logger ? { level: process.env.LOG_LEVEL ?? 'info' } : false,
     bodyLimit: 2 * 1024 * 1024,
-    trustProxy: true,
+    trustProxy: config.trustProxy,
   });
   app.decorate('ctx', { db, config });
   app.decorateRequest('user', null);
@@ -43,20 +51,36 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
   await app.register(cookie, { secret: config.sessionSecret });
   await app.register(multipart, { limits: { fileSize: config.uploadLimitBytes, files: 1 } });
 
-  // CSRF: cookies are SameSite=Lax; additionally reject cross-origin state-changing requests.
+  // CSRF. Cookies are SameSite=Lax; on top of that every state-changing API request
+  // must prove it is same-origin: an Origin header matching the Host, or (for clients
+  // that omit Origin) `Sec-Fetch-Site: same-origin|none`. Requests with neither are
+  // rejected. X-Forwarded-Host is honoured only behind a trusted proxy (TRUST_PROXY=true).
   app.addHook('onRequest', async (req) => {
-    if (SAFE_METHODS.has(req.method) || !req.url.startsWith('/api/')) return;
+    if (!req.url.startsWith('/api/')) return;
+    if (req.url.includes('%00')) throw new AppError(400, 'bad_request', 'Request contains a NUL byte');
+    if (SAFE_METHODS.has(req.method)) return;
+    const forwarded = config.trustProxy ? (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() : undefined;
+    const host = forwarded || req.headers.host;
     const origin = req.headers.origin;
-    if (!origin) return;
-    const host = (req.headers['x-forwarded-host'] as string | undefined) ?? req.headers.host;
-    let originHost: string | null = null;
-    try {
-      originHost = new URL(origin).host;
-    } catch {
-      originHost = null;
+    if (origin) {
+      let originHost: string | null = null;
+      try {
+        originHost = new URL(origin).host;
+      } catch {
+        originHost = null;
+      }
+      if (!host || originHost !== host) throw new AppError(403, 'csrf_rejected', 'Cross-origin request rejected');
+      return;
     }
-    if (!host || originHost !== host) {
-      throw new AppError(403, 'csrf_rejected', 'Cross-origin request rejected');
+    const site = req.headers['sec-fetch-site'];
+    if (site === 'same-origin' || site === 'none') return;
+    throw new AppError(403, 'csrf_rejected', 'State-changing requests must come from the app (missing Origin header)');
+  });
+
+  // Postgres text cannot hold NUL bytes; reject them up front instead of failing with a 500.
+  app.addHook('preValidation', async (req) => {
+    if (req.url.startsWith('/api/') && req.body && typeof req.body === 'object' && hasNul(req.body)) {
+      throw new AppError(400, 'bad_request', 'Request body contains a NUL byte');
     }
   });
 

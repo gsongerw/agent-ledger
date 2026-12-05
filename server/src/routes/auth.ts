@@ -47,24 +47,25 @@ export async function authRoutes(app: FastifyInstance) {
     const body = z.object({ userId: z.string().uuid() }).parse(req.body);
     const [u] = await db.select().from(users).where(eq(users.id, body.userId));
     if (!u) throw notFound('User');
-    setSession(app, reply, u.id);
+    await setSession(app, reply, u.id);
     return { user: { id: u.id, email: u.email, name: u.name, org_role: u.orgRole } };
   });
 
-  app.post('/auth/logout', async (_req, reply) => {
-    clearSession(reply);
+  app.post('/auth/logout', async (req, reply) => {
+    await clearSession(app, req, reply);
     return { ok: true };
   });
 
   /** Like /auth/me but 200 for anonymous visitors, so the web app can check the session without a failed request. */
   app.get('/auth/session', async (req) => {
     const user = req.user;
-    if (!user) return { authenticated: false, user: null, memberships: [], auth_mode: config.authMode };
+    if (!user) return { authenticated: false, user: null, memberships: [], auth_mode: config.authMode, demo_mode: config.demoMode };
     return {
       authenticated: true,
       user: { id: user.id, email: user.email, name: user.name, org_role: user.orgRole },
       memberships: await effectiveMemberships(db, user),
       auth_mode: config.authMode,
+      demo_mode: config.demoMode,
     };
   });
 

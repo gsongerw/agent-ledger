@@ -27,6 +27,14 @@ services:
       # Set a long random value for anything beyond a local trial.
       SESSION_SECRET: ${SESSION_SECRET:-local-compose-secret-replace-me-before-sharing}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      # This image runs with NODE_ENV=production, which refuses AUTH_MODE=dev or a default
+      # secret. The local trial opts in explicitly; the app then shows a "Demo sign-in
+      # enabled" banner and logs a warning. Set to false for a real deployment.
+      ALLOW_DEV_AUTH_IN_PRODUCTION: ${ALLOW_DEV_AUTH_IN_PRODUCTION:-true}
+      # Only behind a reverse proxy you control: honour X-Forwarded-Host/-For.
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      # Header mode: optionally restrict sign-in to these email domains (comma-separated).
+      ALLOWED_EMAIL_DOMAINS: ${ALLOWED_EMAIL_DOMAINS:-}
     ports:
       - "${PORT:-3000}:3000"
 

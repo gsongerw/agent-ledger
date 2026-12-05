@@ -125,8 +125,35 @@ export const roiModelVersions = pgTable(
     createdAt: createdAt(),
     approvedBy: uuid('approved_by').references(() => users.id),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
+    /** Note the approver wrote when approving (required by the approve dialog). */
+    approvalNote: text('approval_note'),
+    /** Everyone who changed this draft's content (four-eyes: none of them may approve it). */
+    editorIds: jsonb('editor_ids').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    /** Approval request: a draft submitted to a named approver is "awaiting approval". */
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
+    submittedBy: uuid('submitted_by').references(() => users.id),
+    submittedTo: uuid('submitted_to').references(() => users.id),
+    submitNote: text('submit_note'),
   },
-  (t) => [uniqueIndex('roi_model_versions_unique').on(t.modelId, t.version)],
+  (t) => [
+    uniqueIndex('roi_model_versions_unique').on(t.modelId, t.version),
+    // At most one approved version per model, enforced by the database.
+    uniqueIndex('roi_model_versions_one_approved').on(t.modelId).where(sql`status = 'approved'`),
+  ],
+);
+
+export const sessions = pgTable(
+  'sessions',
+  {
+    id: id(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (t) => [index('sessions_user_idx').on(t.userId)],
 );
 
 export const scenarios = pgTable('scenarios', {

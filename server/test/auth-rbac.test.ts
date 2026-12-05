@@ -74,10 +74,15 @@ describe('health and auth', () => {
     }
   });
 
-  it('logout clears the cookie', async () => {
-    const res = await call(ctx, 'sam', 'POST', '/auth/logout');
+  it('logout clears the cookie and revokes the session server-side', async () => {
+    const cookie = await ctx.freshLogin('sam');
+    const headers = { cookie, 'sec-fetch-site': 'same-origin' };
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/v1/auth/me', headers })).statusCode).toBe(200);
+    const res = await ctx.app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers });
     expect(res.statusCode).toBe(200);
     expect(res.cookies.find((c) => c.name === 'al_session')?.value).toBe('');
+    // Replaying the old cookie no longer works.
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/v1/auth/me', headers })).statusCode).toBe(401);
   });
 
   it('rejects cross-origin mutations (CSRF)', async () => {
