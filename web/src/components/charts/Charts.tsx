@@ -1,0 +1,424 @@
+import { useMemo, useState, type ReactNode } from 'react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  LabelList,
+  Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip as RTooltip,
+  XAxis,
+  YAxis,
+  type TooltipProps,
+} from 'recharts';
+import { Table2, BarChart3 } from 'lucide-react';
+import { Button } from '../../ui/controls';
+import { useThemeVersion } from '../../lib/theme';
+
+// ------------------------------------------------------------ colors
+export interface ChartColors {
+  c1: string;
+  c2: string;
+  c3: string;
+  c4: string;
+  c5: string;
+  direct: string;
+  value: string;
+  cost: string;
+  negative: string;
+  grid: string;
+  axis: string;
+  surface: string;
+  text: string;
+}
+
+/** Reads chart tokens from CSS custom properties so charts follow the active theme. */
+export function useChartColors(): ChartColors {
+  const v = useThemeVersion();
+  return useMemo(() => {
+    const s = getComputedStyle(document.documentElement);
+    const g = (name: string, fb: string) => s.getPropertyValue(name).trim() || fb;
+    return {
+      c1: g('--chart-1', '#1f5fd6'),
+      c2: g('--chart-2', '#e07b39'),
+      c3: g('--chart-3', '#2a9d8f'),
+      c4: g('--chart-4', '#8e6bbf'),
+      c5: g('--chart-5', '#c2a33a'),
+      direct: g('--chart-direct', '#6b7280'),
+      value: g('--chart-value', '#1a7f4b'),
+      cost: g('--chart-cost', '#e07b39'),
+      negative: g('--negative', '#c2332f'),
+      grid: g('--chart-grid', '#e4e5e9'),
+      axis: g('--chart-axis', '#737885'),
+      surface: g('--bg', '#ffffff'),
+      text: g('--text', '#16171a'),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [v]);
+}
+
+// ------------------------------------------------------------- frame
+/**
+ * Chart container: title states the question, optional legend top-left, and a
+ * "View as table" toggle that swaps the plot for an accessible data table.
+ */
+export function ChartFrame({
+  title,
+  description,
+  legend,
+  table,
+  children,
+  stale,
+  height,
+  actions,
+}: {
+  title: string;
+  description?: ReactNode;
+  legend?: ReactNode;
+  table: ReactNode;
+  children: ReactNode;
+  stale?: boolean;
+  height: number;
+  actions?: ReactNode;
+}) {
+  const [asTable, setAsTable] = useState(false);
+  return (
+    <section className="section chart" aria-label={title}>
+      <div className="section__head">
+        <div className="section__titles">
+          <h2>{title}</h2>
+          {description && <p className="section__desc">{description}</p>}
+        </div>
+        <div className="section__actions">
+          {actions}
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={asTable ? <BarChart3 /> : <Table2 />}
+            onClick={() => setAsTable((v) => !v)}
+            aria-pressed={asTable}
+          >
+            {asTable ? 'View as chart' : 'View as table'}
+          </Button>
+        </div>
+      </div>
+      {asTable ? (
+        table
+      ) : (
+        <>
+          {legend}
+          <div className="chart__frame" data-stale={stale || undefined} style={{ height }} role="img" aria-label={`${title}. Use "View as table" for the underlying values.`}>
+            {children}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+export function Legend({ items }: { items: { label: string; color: string; kind?: 'line' | 'swatch' | 'dashed' }[] }) {
+  return (
+    <div className="chart-legend" aria-hidden>
+      {items.map((i) => (
+        <span className="chart-legend__item" key={i.label}>
+          <span
+            className={i.kind === 'swatch' || !i.kind ? 'chart-legend__swatch' : 'chart-legend__line'}
+            style={{ background: i.kind === 'dashed' ? `repeating-linear-gradient(90deg, ${i.color} 0 4px, transparent 4px 7px)` : i.color }}
+          />
+          {i.label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------ tooltip
+export interface TooltipRow {
+  label: string;
+  value: string;
+  color?: string;
+  separatorBefore?: boolean;
+}
+
+export function TooltipCard({ title, rows }: { title: string; rows: TooltipRow[] }) {
+  return (
+    <div className="chart-tooltip">
+      <div className="chart-tooltip__title">{title}</div>
+      {rows.map((r) => (
+        <div key={r.label}>
+          {r.separatorBefore && <div className="chart-tooltip__sep" />}
+          <div className="chart-tooltip__row">
+            <span className="chart-tooltip__key" style={{ background: r.color ?? 'transparent' }} />
+            <span className="chart-tooltip__value">{r.value}</span>
+            <span className="chart-tooltip__label">{r.label}</span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const axisProps = (colors: ChartColors) => ({
+  stroke: colors.grid,
+  tick: { fill: colors.axis, fontSize: 12 },
+  tickLine: false,
+  axisLine: { stroke: colors.grid },
+});
+
+// ---------------------------------------------------- multi-line chart
+export interface LineSeries {
+  key: string;
+  label: string;
+  color: string;
+}
+
+/**
+ * Straight point-to-point lines, 2px, dots only on hover, horizontal gridlines,
+ * crosshair tooltip listing every series. End labels when <= 3 series.
+ */
+export function LinesChart<T extends Record<string, unknown>>({
+  data,
+  xKey,
+  series,
+  formatX,
+  formatY,
+  formatTooltipValue,
+  tooltipTitle,
+  extraTooltipRows,
+  endLabels = true,
+  yDomain,
+  partialKey,
+}: {
+  data: T[];
+  xKey: keyof T & string;
+  series: LineSeries[];
+  /** Boolean field marking incomplete periods (e.g. a partly covered month); segments touching them are dashed. */
+  partialKey?: keyof T & string;
+  formatX: (v: string) => string;
+  formatY: (v: number) => string;
+  formatTooltipValue?: (v: number) => string;
+  tooltipTitle: (row: T) => string;
+  extraTooltipRows?: (row: T) => TooltipRow[];
+  endLabels?: boolean;
+  yDomain?: [number | string, number | string];
+}) {
+  const colors = useChartColors();
+  const lastIndex = data.length - 1;
+  const isPartial = (i: number) => !!partialKey && !!data[i]?.[partialKey];
+  const anyPartial = !!partialKey && data.some((_, i) => isPartial(i));
+  const rows = anyPartial
+    ? data.map((r, i) => {
+        const extra: Record<string, unknown> = {};
+        const dashed = isPartial(i) || isPartial(i - 1) || isPartial(i + 1);
+        for (const s of series) {
+          extra[`${s.key}__solid`] = isPartial(i) ? null : r[s.key];
+          extra[`${s.key}__dash`] = dashed ? r[s.key] : null;
+        }
+        return { ...r, ...extra };
+      })
+    : data;
+  const lines = series.flatMap((s) =>
+    anyPartial
+      ? [
+          { s, dataKey: `${s.key}__solid`, dash: undefined as string | undefined, label: !isPartial(lastIndex) },
+          { s, dataKey: `${s.key}__dash`, dash: '4 4', label: isPartial(lastIndex) },
+        ]
+      : [{ s, dataKey: s.key, dash: undefined as string | undefined, label: true }],
+  );
+  return (
+    <ResponsiveContainer width="100%" height="100%">
+      <LineChart data={rows} margin={{ top: 8, right: endLabels ? 96 : 16, bottom: 0, left: 4 }}>
+        <CartesianGrid vertical={false} stroke={colors.grid} />
+        <XAxis dataKey={xKey} {...axisProps(colors)} tickFormatter={formatX} interval="preserveStartEnd" minTickGap={16} />
+        <YAxis {...axisProps(colors)} axisLine={false} tickFormatter={formatY} width={56} domain={yDomain} />
+        <RTooltip
+          cursor={{ stroke: colors.axis, strokeWidth: 1 }}
+          content={(p: TooltipProps<number, string>) => {
+            if (!p.active || !p.payload?.length) return null;
+            const row = p.payload[0]!.payload as T;
+            return (
+              <TooltipCard
+                title={tooltipTitle(row)}
+                rows={[
+                  ...series.map((s) => ({ label: s.label, color: s.color, value: (formatTooltipValue ?? formatY)(Number(row[s.key] ?? 0)) })),
+                  ...(extraTooltipRows?.(row) ?? []),
+                ]}
+              />
+            );
+          }}
+        />
+        {lines.map(({ s, dataKey, dash, label }) => (
+          <Line
+            key={dataKey}
+            type="linear"
+            dataKey={dataKey}
+            name={s.label}
+            stroke={s.color}
+            strokeDasharray={dash}
+            connectNulls={false}
+            strokeWidth={2}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            dot={false}
+            activeDot={{ r: 4, fill: s.color, stroke: colors.surface, strokeWidth: 2 }}
+            isAnimationActive={false}
+          >
+            {endLabels && label && series.length <= 3 && (
+              <LabelList
+                dataKey={dataKey}
+                content={(props) => {
+                  const { x, y, index } = props as { x: number; y: number; index: number };
+                  if (index !== lastIndex) return null;
+                  return (
+                    <text x={x + 8} y={y} dy={4} fill={colors.text} fontSize={12} fontWeight={500}>
+                      {s.label}
+                    </text>
+                  );
+                }}
+              />
+            )}
+          </Line>
+        ))}
+      </LineChart>
+    </ResponsiveContainer>
+  );
+}
+
+// ------------------------------------------------------ horizontal bars
+interface BarShapeProps {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  fill?: string;
+  value?: number | [number, number];
+}
+
+/** Bar with a 4px rounded data end and a square baseline end (handles negatives). */
+function HBarShape(props: BarShapeProps) {
+  const { x = 0, y = 0, width = 0, height = 0, fill } = props;
+  const v = Array.isArray(props.value) ? props.value[1] - props.value[0] : (props.value ?? 0);
+  const x0 = Math.min(x, x + width);
+  const w = Math.abs(width);
+  if (w < 0.5) return null;
+  const r = Math.min(4, w, height / 2);
+  const neg = v < 0;
+  const d = neg
+    ? `M${x0 + w},${y} L${x0 + r},${y} Q${x0},${y} ${x0},${y + r} L${x0},${y + height - r} Q${x0},${y + height} ${x0 + r},${y + height} L${x0 + w},${y + height} Z`
+    : `M${x0},${y} L${x0 + w - r},${y} Q${x0 + w},${y} ${x0 + w},${y + r} L${x0 + w},${y + height - r} Q${x0 + w},${y + height} ${x0 + w - r},${y + height} L${x0},${y + height} Z`;
+  return <path d={d} fill={fill} />;
+}
+
+export interface HBarDatum {
+  label: string;
+  value: number | null;
+  sub?: string;
+}
+
+/** Single-series horizontal bars (one colour), value label at the tip. Negative values use the negative token. */
+export function HBarChart({
+  data,
+  format,
+  color,
+  tooltipLabel,
+}: {
+  data: HBarDatum[];
+  format: (v: number) => string;
+  color?: string;
+  tooltipLabel: string;
+}) {
+  const colors = useChartColors();
+  const fill = color ?? colors.c1;
+  const rows = data.map((d) => ({ ...d, v: d.value ?? 0 }));
+  const hasNeg = rows.some((r) => r.v < 0);
+  return (
+    <ResponsiveContainer width="100%" height="100%">
+      <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 72, bottom: 0, left: 0 }} barCategoryGap={8}>
+        <CartesianGrid horizontal={false} vertical={false} />
+        <XAxis type="number" hide domain={hasNeg ? ['dataMin', 'dataMax'] : [0, 'dataMax']} />
+        <YAxis type="category" dataKey="label" width={170} tickLine={false} axisLine={false} tick={{ fill: colors.text, fontSize: 12 }} />
+        {hasNeg && <ReferenceLine x={0} stroke={colors.axis} />}
+        <RTooltip
+          cursor={{ fill: colors.grid, opacity: 0.5 }}
+          content={(p: TooltipProps<number, string>) => {
+            if (!p.active || !p.payload?.length) return null;
+            const row = p.payload[0]!.payload as (typeof rows)[number];
+            return <TooltipCard title={row.label} rows={[{ label: tooltipLabel, value: row.value === null ? 'No approved model' : format(row.v), color: row.v < 0 ? colors.negative : fill }]} />;
+          }}
+        />
+        <Bar dataKey="v" maxBarSize={20} shape={<HBarShape />} isAnimationActive={false}>
+          {rows.map((r) => (
+            <Cell key={r.label} fill={r.v < 0 ? colors.negative : fill} />
+          ))}
+          <LabelList
+            dataKey="v"
+            content={(props) => {
+              const { x = 0, y = 0, width = 0, height = 0, index = 0 } = props as { x: number; y: number; width: number; height: number; index: number };
+              const r = rows[index]!;
+              const end = r.v < 0 ? Math.min(x, x + width) - 6 : Math.max(x, x + width) + 6;
+              return (
+                <text x={end} y={y + height / 2} dy={4} textAnchor={r.v < 0 ? 'end' : 'start'} fill={colors.text} fontSize={12} fontWeight={500} className="tnum">
+                  {r.value === null ? 'No approved model' : format(r.v)}
+                </text>
+              );
+            }}
+          />
+        </Bar>
+      </BarChart>
+    </ResponsiveContainer>
+  );
+}
+
+/** Two series per category (e.g. agent vs direct) as grouped horizontal bars. */
+export function GroupedHBarChart({
+  data,
+  series,
+  format,
+}: {
+  data: ({ label: string } & Record<string, number | string | null>)[];
+  series: { key: string; label: string; color: string }[];
+  format: (v: number) => string;
+}) {
+  const colors = useChartColors();
+  return (
+    <ResponsiveContainer width="100%" height="100%">
+      <BarChart data={data} layout="vertical" margin={{ top: 0, right: 64, bottom: 0, left: 0 }} barCategoryGap={10} barGap={2}>
+        <CartesianGrid horizontal={false} vertical={false} />
+        <XAxis type="number" hide domain={[0, 'dataMax']} />
+        <YAxis type="category" dataKey="label" width={190} tickLine={false} axisLine={false} tick={{ fill: colors.text, fontSize: 12 }} interval={0} />
+        <RTooltip
+          cursor={{ fill: colors.grid, opacity: 0.5 }}
+          content={(p: TooltipProps<number, string>) => {
+            if (!p.active || !p.payload?.length) return null;
+            const row = p.payload[0]!.payload as Record<string, unknown>;
+            return (
+              <TooltipCard
+                title={String(row.label)}
+                rows={series.map((s) => ({ label: s.label, color: s.color, value: row[s.key] === null ? '—' : format(Number(row[s.key])) }))}
+              />
+            );
+          }}
+        />
+        {series.map((s) => (
+          <Bar key={s.key} dataKey={s.key} name={s.label} fill={s.color} maxBarSize={12} shape={<HBarShape />} isAnimationActive={false}>
+            <LabelList
+              dataKey={s.key}
+              content={(props) => {
+                const { x = 0, y = 0, width = 0, height = 0, value } = props as { x: number; y: number; width: number; height: number; value: number | null };
+                if (value === null || value === undefined) return null;
+                return (
+                  <text x={x + width + 6} y={y + height / 2} dy={4} fill={colors.text} fontSize={11} className="tnum">
+                    {format(Number(value))}
+                  </text>
+                );
+              }}
+            />
+          </Bar>
+        ))}
+      </BarChart>
+    </ResponsiveContainer>
+  );
+}
