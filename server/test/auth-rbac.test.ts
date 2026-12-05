@@ -47,6 +47,16 @@ describe('health and auth', () => {
     expect(res.statusCode).toBe(401);
   });
 
+  it('session endpoint answers 200 for anonymous and signed-in users', async () => {
+    const anon = await call(ctx, null, 'GET', '/auth/session');
+    expect(anon.statusCode).toBe(200);
+    expect(anon.json()).toMatchObject({ authenticated: false, user: null, auth_mode: 'dev' });
+    const jordan = await call(ctx, 'jordan', 'GET', '/auth/session');
+    expect(jordan.statusCode).toBe(200);
+    expect(jordan.json()).toMatchObject({ authenticated: true, user: { email: 'jordan.patel@example.com' } });
+    expect(jordan.json().memberships).toHaveLength(2);
+  });
+
   it('each persona can sign in and sees their memberships', async () => {
     const expectations: Record<string, { org_role: string; workspaces: number }> = {
       avery: { org_role: 'admin', workspaces: 4 },

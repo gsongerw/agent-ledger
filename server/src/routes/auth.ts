@@ -56,6 +56,18 @@ export async function authRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
+  /** Like /auth/me but 200 for anonymous visitors, so the web app can check the session without a failed request. */
+  app.get('/auth/session', async (req) => {
+    const user = req.user;
+    if (!user) return { authenticated: false, user: null, memberships: [], auth_mode: config.authMode };
+    return {
+      authenticated: true,
+      user: { id: user.id, email: user.email, name: user.name, org_role: user.orgRole },
+      memberships: await effectiveMemberships(db, user),
+      auth_mode: config.authMode,
+    };
+  });
+
   app.get('/auth/me', async (req) => {
     const user = requireUser(req);
     return {

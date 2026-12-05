@@ -33,7 +33,7 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
   const db = opts.db ?? createDb(config.databaseUrl).db;
 
   const app = Fastify({
-    logger: opts.logger ? { level: 'info' } : false,
+    logger: opts.logger ? { level: process.env.LOG_LEVEL ?? 'info' } : false,
     bodyLimit: 2 * 1024 * 1024,
     trustProxy: true,
   });
