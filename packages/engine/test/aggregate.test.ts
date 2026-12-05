@@ -99,11 +99,11 @@ describe('analyze — totals', () => {
     expect(e.warnings).toEqual([]);
   });
 
-  it('adoption multiplier scales variable volume but not platform cost', () => {
-    const p = analyze(runs, direct, { ...params, adoption_multiplier: 2, platform_cost_monthly: 10 }, janFeb);
-    expect(p.totals.runs).toBe(8);
-    expect(p.totals.value_usd).toBeCloseTo(110, 10);
-    expect(p.totals.cost_usd).toBeCloseTo(16.321 * 2 + 20, 10);
+  it('platform cost is added once per month of the period, not per run', () => {
+    const p = analyze(runs, direct, { ...params, platform_cost_monthly: 10 }, janFeb);
+    expect(p.totals.runs).toBe(4);
+    expect(p.totals.value_usd).toBeCloseTo(55, 10);
+    expect(p.totals.cost_usd).toBeCloseTo(16.321 + 20, 10);
     expect(p.totals.success_rate).toBe(0.5);
     expect(p.totals.excluded_count).toBe(1);
   });

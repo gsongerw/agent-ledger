@@ -8,6 +8,5 @@ export * from './params';
 export * from './period';
 export * from './run';
 export * from './aggregate';
-export * from './compare';
-export * from './diff';
+export * from './usefulness';
 export * from './stats';

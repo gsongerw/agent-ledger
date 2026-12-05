@@ -1,6 +1,7 @@
 import { addDays, daysInMonth, daysInPeriod, monthsInPeriod, isInPeriod } from './period';
 import { computeDirect, computeRun } from './run';
 import { median } from './stats';
+import { COMPARISON_MIN_SAMPLE, usefulnessShare, usefulnessVerdict } from './usefulness';
 import type {
   AgentRunInput,
   Analysis,
@@ -106,18 +107,17 @@ function derive(parts: {
 }
 
 function finalize(acc: Acc, params: RoiParams, months: number, includePlatform: boolean): Totals {
-  const m = params.adoption_multiplier;
   return derive({
-    runs: acc.runs * m,
-    successes: acc.successes * m,
-    partials: acc.partials * m,
-    failures: acc.failures * m,
-    value: acc.value * m,
-    token: acc.token * m,
-    review: acc.review * m,
-    rework: acc.rework * m,
+    runs: acc.runs,
+    successes: acc.successes,
+    partials: acc.partials,
+    failures: acc.failures,
+    value: acc.value,
+    token: acc.token,
+    review: acc.review,
+    rework: acc.rework,
     platform: includePlatform ? params.platform_cost_monthly * months : 0,
-    hours: acc.hours * m,
+    hours: acc.hours,
     excluded: acc.excluded,
     months,
     hasPlatform: includePlatform,
@@ -190,8 +190,6 @@ function pickWinner(agent: number | null, direct: number | null): Winner {
   return diff < 0 ? 'agent' : 'direct';
 }
 
-/** Below this many tasks on either side a category comparison is flagged "Low sample". */
-export const COMPARISON_MIN_SAMPLE = 30;
 
 /**
  * Agent vs direct comparison for every task category present in both channels.
@@ -237,7 +235,13 @@ export function compareChannels(runs: RunResult[], direct: DirectResult[]): Comp
       time_winner: pickWinner(agentMinutes, directMinutes),
       low_sample: agentRuns.length < COMPARISON_MIN_SAMPLE || directTasks.length < COMPARISON_MIN_SAMPLE,
       no_baseline: withoutBaseline * 2 > agentRuns.length,
+      verdict: 'not_enough_data',
+      verdict_reason: '',
     });
+    const row = rows[rows.length - 1]!;
+    const v = usefulnessVerdict(row);
+    row.verdict = v.verdict;
+    row.verdict_reason = v.reason;
   }
   rows.sort((a, b) => b.agent_runs - a.agent_runs || a.task_category.localeCompare(b.task_category));
   return rows;
@@ -338,13 +342,15 @@ export function analyzeResults(results: ComputedResults, params: RoiParams, peri
   }
 
   const totals = finalize(total, params, totalMonths, true);
+  const comparison = compareChannels(results.runs, results.direct);
   return {
     period,
     totals,
     by_category: groups(byCat),
     by_model: groups(byModel),
     by_month,
-    comparison: compareChannels(results.runs, results.direct),
+    comparison,
+    usefulness: usefulnessShare(comparison, totals.runs),
     direct: { tasks: results.direct.length, labour_cost_usd: directCost, hours: directMinutes / 60 },
     warnings: collectWarnings(results.runs),
     excluded_count: totals.excluded_count,
@@ -386,7 +392,11 @@ function prevBucket(start: string, g: TrendGranularity): string {
 export function trendBuckets(runs: RunResult[], params: RoiParams, period: Period, range: Period, minBuckets = 6, contextBuckets = 2): Trend {
   const g = trendGranularity(period);
   const starts: string[] = [];
-  for (let s = bucketStart(period.from, g); s <= period.to; s = addDays(bucketEnd(s, g), 1)) starts.push(s);
+  for (let s = bucketStart(period.from, g); s <= period.to; s = addDays(bucketEnd(s, g), 1)) {
+    // Never plot buckets that end before the workspace's first record: they would read as zero activity.
+    if (bucketEnd(s, g) >= range.from) starts.push(s);
+  }
+  if (starts.length === 0) return { granularity: g, buckets: [] };
   const prior = Math.max(contextBuckets, minBuckets - starts.length);
   let first = starts[0]!;
   for (let i = 0; i < prior; i++) {

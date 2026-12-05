@@ -13,7 +13,6 @@ export const params: RoiParams = {
   partial_credit: 0.5,
   failure_rework_minutes: 5,
   platform_cost_monthly: 0,
-  adoption_multiplier: 1,
 };
 
 /** A: success, category baseline, cached tokens, category labour rate. */

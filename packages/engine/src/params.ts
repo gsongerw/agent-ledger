@@ -1,11 +1,9 @@
 import {
   DEFAULT_SCALARS,
-  SCALAR_PARAM_KEYS,
   type LabourRates,
   type ModelParams,
   type OrgDefaultsInput,
   type RoiParams,
-  type ScenarioOverrides,
   type TokenPrice,
 } from './types';
 
@@ -30,8 +28,8 @@ export function orgDefaultsToMaps(defaults: OrgDefaultsInput | null | undefined)
 }
 
 /**
- * Resolves the parameters a model version computes with:
- * org defaults  <-  model version overrides  <-  scalar defaults for anything unset.
+ * Resolves the parameters a workspace computes with:
+ * org defaults  <-  workspace assumptions  <-  scalar defaults for anything unset.
  */
 export function resolveParams(
   orgDefaults: OrgDefaultsInput | null | undefined,
@@ -49,45 +47,7 @@ export function resolveParams(
     partial_credit: m.partial_credit ?? DEFAULT_SCALARS.partial_credit,
     failure_rework_minutes: m.failure_rework_minutes ?? DEFAULT_SCALARS.failure_rework_minutes,
     platform_cost_monthly: m.platform_cost_monthly ?? DEFAULT_SCALARS.platform_cost_monthly,
-    adoption_multiplier: m.adoption_multiplier ?? DEFAULT_SCALARS.adoption_multiplier,
   };
-}
-
-function scaleRecord<T>(rec: Record<string, T>, fn: (v: T) => T): Record<string, T> {
-  const out: Record<string, T> = {};
-  for (const [k, v] of Object.entries(rec)) out[k] = fn(v);
-  return out;
-}
-
-/**
- * Applies a scenario to base params. Maps are merged key by key, scalars replaced,
- * then `labour_rate_multiplier` / `token_price_multiplier` scale every rate / price.
- */
-export function computeScenario(base: RoiParams, overrides: ScenarioOverrides | null | undefined): RoiParams {
-  const o = overrides ?? {};
-  let labour = { ...base.labour_rates, ...(o.labour_rates ?? {}) } as LabourRates;
-  let prices = { ...base.token_prices, ...(o.token_prices ?? {}) };
-  const lm = o.labour_rate_multiplier;
-  if (lm !== undefined && lm !== 1) labour = scaleRecord(labour, (v) => v * lm) as LabourRates;
-  const tm = o.token_price_multiplier;
-  if (tm !== undefined && tm !== 1) {
-    prices = scaleRecord(prices, (p) => ({
-      input: p.input * tm,
-      output: p.output * tm,
-      cached_input: p.cached_input * tm,
-    }));
-  }
-  const out: RoiParams = {
-    ...base,
-    labour_rates: labour,
-    token_prices: prices,
-    category_baselines: { ...base.category_baselines, ...(o.category_baselines ?? {}) },
-  };
-  for (const k of SCALAR_PARAM_KEYS) {
-    const v = o[k];
-    if (v !== undefined) out[k] = v;
-  }
-  return out;
 }
 
 /** Loaded hourly rate for a task category: category rate, else the default rate. */
@@ -102,7 +62,7 @@ export interface ParamIssue {
 }
 
 /** Sanity checks for user-entered params. Returns an empty list when valid. */
-export function validateParams(p: ModelParams | ScenarioOverrides): ParamIssue[] {
+export function validateParams(p: ModelParams): ParamIssue[] {
   const issues: ParamIssue[] = [];
   const nonNeg = (path: string, v: unknown) => {
     if (v === undefined) return;
@@ -119,13 +79,9 @@ export function validateParams(p: ModelParams | ScenarioOverrides): ParamIssue[]
   nonNeg('default_review_minutes', p.default_review_minutes);
   nonNeg('failure_rework_minutes', p.failure_rework_minutes);
   nonNeg('platform_cost_monthly', p.platform_cost_monthly);
-  nonNeg('adoption_multiplier', p.adoption_multiplier);
   nonNeg('partial_credit', p.partial_credit);
   if (p.partial_credit !== undefined && p.partial_credit > 1) {
     issues.push({ path: 'partial_credit', message: 'Must be between 0 and 1' });
   }
-  const s = p as ScenarioOverrides;
-  nonNeg('labour_rate_multiplier', s.labour_rate_multiplier);
-  nonNeg('token_price_multiplier', s.token_price_multiplier);
   return issues;
 }

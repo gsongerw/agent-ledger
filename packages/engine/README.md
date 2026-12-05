@@ -2,8 +2,8 @@
 
 This is the pure TypeScript ROI engine. It has no runtime dependencies and does no I/O.
 
-- The **server** uses it for authoritative numbers: analysis, the org roll-up and scenario comparisons.
-- The **web** app uses the same code for the live preview while someone edits a draft model, so the preview and the saved result can't drift apart.
+- The **server** uses it for authoritative numbers: workspace analysis, usefulness verdicts and the org roll-up.
+- The **web** app uses the same code for the live preview while someone edits a workspace's ROI assumptions, so the preview and the saved result can't drift apart.
 
 ```bash
 pnpm --filter @agent-ledger/engine test            # Vitest, hand-checked fixtures
@@ -12,17 +12,11 @@ pnpm --filter @agent-ledger/engine test:coverage   # V8 coverage
 
 ## Parameters
 
-`resolveParams(orgDefaults, modelVersionParams)` builds `RoiParams`. It applies these layers in order, each overriding the one before:
+`resolveParams(orgDefaults, assumptions)` builds `RoiParams`. It applies these layers in order, each overriding the one before:
 
 1. built-in scalar defaults;
 2. the org defaults (labour rates and token prices);
-3. the model version's overrides.
-
-`computeScenario(base, overrides)` then layers a scenario on top:
-
-1. maps are merged key by key;
-2. scalars are replaced;
-3. `labour_rate_multiplier` and `token_price_multiplier` scale every rate and price.
+3. the workspace's ROI assumptions.
 
 | Param | Meaning | Default |
 |---|---|---|
@@ -33,7 +27,6 @@ pnpm --filter @agent-ledger/engine test:coverage   # V8 coverage
 | `partial_credit` | Value credited for a `partial` outcome (0..1) | 0.5 |
 | `failure_rework_minutes` | Extra human minutes when a run fails | 5 |
 | `platform_cost_monthly` | Fixed licences/infra allocated to the workspace | 0 |
-| `adoption_multiplier` | Scenario lever that scales volume | 1 |
 
 ## Per agent run (`computeRun`)
 
@@ -65,7 +58,6 @@ Totals are built per workspace, per category, per model and per month from addit
 ```
 months        = Σ fraction of each calendar month covered by the period
 platform      = platform_cost_monthly × months
-runs, value, token, review, rework, hours  are each × adoption_multiplier
 variable_cost = token + review + rework
 cost          = variable_cost + platform
 net           = value − cost
@@ -82,9 +74,18 @@ Every aggregate also carries `excluded_count` and `warnings[]` (unpriced models,
 - the median agent cost per successful task with the median direct labour cost;
 - the median human minutes per agent run (review + rework) with the median direct duration.
 
+**Usefulness verdict (`usefulnessVerdict`, `usefulnessShare`).** Each compared category gets one verdict, checked in this order:
+
+1. **Not enough data:** fewer than 30 tasks on either side, most agent runs have no baseline, or one side has no successes.
+2. **Not useful:** agent cost per success ≥ direct cost per success.
+3. **Marginal:** cheaper, but the agent success rate is more than 5 points below direct, or the saving is under 20% of the direct cost per success.
+4. **Useful:** cheaper, and at most 5 points less successful.
+
+`usefulness.share` = agent runs in Useful categories / all agent runs in the period (runs in categories with no direct tasks count in the denominator).
+
+**Trend (`trendBuckets`).** Weekly buckets (monthly beyond 120 days), a little context before the period, and a run-rate projection for a partial current bucket. Buckets that end before the workspace's first record are never plotted.
+
 ## Other exports
 
-- `compareScenarios`: metric deltas between the base and up to three scenarios.
-- `diffObjects`: path-level before/after changes, used for model diffs and audit events.
 - `validateParams`: range checks on params and overrides.
 - Period helpers: `monthsInPeriod`, `previousPeriod`, `daysInPeriod`.

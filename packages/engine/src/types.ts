@@ -34,8 +34,6 @@ export interface RoiParams {
   failure_rework_minutes: number;
   /** Fixed licences / infrastructure allocated to the workspace per calendar month. */
   platform_cost_monthly: number;
-  /** Scenario lever: scales run volume (and therefore variable value and cost) for projections. */
-  adoption_multiplier: number;
 }
 
 /** Scalar parameters with their defaults (SPEC §5). */
@@ -44,14 +42,13 @@ export const DEFAULT_SCALARS = {
   partial_credit: 0.5,
   failure_rework_minutes: 5,
   platform_cost_monthly: 0,
-  adoption_multiplier: 1,
 } as const;
 
 export type ScalarParamKey = keyof typeof DEFAULT_SCALARS;
 export const SCALAR_PARAM_KEYS = Object.keys(DEFAULT_SCALARS) as ScalarParamKey[];
 
 /**
- * What an ROI model version stores. Everything is optional: labour rates and token
+ * A workspace's ROI assumptions. Everything is optional: labour rates and token
  * prices are *overrides* layered on top of the organisation defaults, scalar params
  * fall back to `DEFAULT_SCALARS`.
  */
@@ -63,15 +60,6 @@ export interface ModelParams {
   partial_credit?: number;
   failure_rework_minutes?: number;
   platform_cost_monthly?: number;
-  adoption_multiplier?: number;
-}
-
-/** A scenario is a partial set of params plus two multiplicative levers. */
-export interface ScenarioOverrides extends ModelParams {
-  /** Multiplies every labour rate (e.g. 0.85 for "rates -15%"). */
-  labour_rate_multiplier?: number;
-  /** Multiplies every token price. */
-  token_price_multiplier?: number;
 }
 
 /** Organisation defaults as stored by the server (SPEC §4 OrgDefaults). */
@@ -196,6 +184,20 @@ export interface DataWarning {
 
 export type Winner = 'agent' | 'direct' | 'tie' | null;
 
+/** Usefulness of an agent vs doing the task directly in software (see usefulness.ts for the rules). */
+export type Verdict = 'useful' | 'marginal' | 'not_useful' | 'not_enough_data';
+
+export interface Usefulness {
+  /** Agent runs in "Useful" categories / all agent runs in the period; null with no runs. */
+  share: number | null;
+  useful_runs: number;
+  total_runs: number;
+  /** Agent runs in categories that have no direct tasks to compare with. */
+  runs_not_compared: number;
+  runs_by_verdict: Record<Verdict, number>;
+  categories_by_verdict: Record<Verdict, number>;
+}
+
 export interface ComparisonRow {
   task_category: string;
   agent_runs: number;
@@ -225,6 +227,9 @@ export interface ComparisonRow {
   low_sample: boolean;
   /** Most agent runs lack a baseline, so the category's agent value is not measured. */
   no_baseline: boolean;
+  verdict: Verdict;
+  /** One plain-English sentence explaining the verdict. */
+  verdict_reason: string;
 }
 
 export type TrendGranularity = 'week' | 'month';
@@ -263,6 +268,7 @@ export interface Analysis {
   by_model: GroupTotals[];
   by_month: MonthTotals[];
   comparison: ComparisonRow[];
+  usefulness: Usefulness;
   direct: DirectSummary;
   warnings: DataWarning[];
   excluded_count: number;
