@@ -48,7 +48,15 @@ agent-ledger/
 - Scripts at root: `pnpm dev` (server + web), `pnpm build`, `pnpm test` (engine + server), `pnpm e2e`, `pnpm db:migrate`, `pnpm db:seed`, `pnpm typecheck`, `pnpm lint`.
 
 ### Auth seam
-`AUTH_MODE=dev` (default locally): login page lists seeded users to "sign in as" (clearly labelled development mode). `AUTH_MODE=header`: trust `X-Forwarded-Email` from an SSO reverse proxy (oauth2-proxy, IAP), auto-provision user as viewer of nothing until an admin adds them. Sessions are signed HTTP-only cookies. All authorization happens server-side; the UI only hides what the server would reject.
+`AUTH_MODE=dev` (default locally): login page lists seeded users to "sign in as" (clearly labelled development mode). `AUTH_MODE=header`: trust `X-Forwarded-Email` from an SSO reverse proxy (oauth2-proxy, IAP), auto-provision user as viewer of nothing until an admin adds them. All authorization happens server-side; the UI only hides what the server would reject.
+
+Security rules (v1.1):
+- **Sessions are server-side.** The signed HTTP-only cookie carries only a session id; the `sessions` table holds `expires_at` (default 7 days, `SESSION_MAX_AGE_HOURS`) and `revoked_at`. Logout revokes the session, so a copied cookie stops working.
+- **Header mode** takes the first value of `X-Forwarded-Email`, requires a syntactically valid address and, when `ALLOWED_EMAIL_DOMAINS` is set, one of those domains; otherwise 401.
+- **CSRF**: every unsafe `/api` request (POST/PUT/PATCH/DELETE) needs an `Origin` matching the host, or `Sec-Fetch-Site: same-origin|none`; otherwise 403. `X-Forwarded-Host`/`-Proto` are honoured only with `TRUST_PROXY=true`.
+- **Production guard**: with `NODE_ENV=production` the server refuses to start with `AUTH_MODE=dev` or a known default/short `SESSION_SECRET`, unless `ALLOW_DEV_AUTH_IN_PRODUCTION=true` (the compose demo opts in explicitly). In that demo mode every page shows a "Demo sign-in enabled" banner.
+- **CSV exports** neutralize spreadsheet formulas (a leading `= + - @`, tab or CR gets a `'` prefix), and imports strip that prefix again, so exports round-trip. Download filenames keep non-ASCII names via RFC 5987 `filename*`.
+- Malformed query parameters (dates, cursors, sort keys, NUL bytes) answer 400, never 500, and authorization is checked before request bodies are validated.
 
 ## 4. Domain model
 
@@ -152,7 +160,11 @@ GET    /workspaces/:id/members       POST /workspaces/:id/members  PATCH/DELETE 
 GET    /workspaces/:id/model                         -> model + versions + scenarios
 POST   /workspaces/:id/model/versions {params,notes} (editor) -> draft
 PATCH  /model-versions/:vid (editor, draft only)
-POST   /model-versions/:vid/approve (ws admin or org admin; not the author unless org admin)  -> supersedes previous approved
+POST   /model-versions/:vid/submit {approver_id, note} (editor) -> "awaiting approval" request to a ws admin or org admin who did not work on the draft
+POST   /model-versions/:vid/withdraw (editor)        -> withdraws the request (editing the draft also withdraws it)
+POST   /model-versions/:vid/approve {note} (ws admin or org admin; four-eyes: not the author and not anyone who edited the draft, unless org admin; note required)
+                                                     -> supersedes previous approved; status-guarded and row-locked, a concurrent approve/edit gets 409
+GET    /approvals                                    -> drafts awaiting approval in the caller's workspaces (for_me, can_approve)
 GET    /model-versions/:vid/diff?against=:vid2
 POST   /workspaces/:id/model/scenarios   PATCH/DELETE /scenarios/:sid
 
@@ -160,17 +172,25 @@ GET    /workspaces/:id/datasets      POST /workspaces/:id/datasets (editor)
 GET    /datasets/:id                 PATCH /datasets/:id   DELETE /datasets/:id (archive)
 POST   /datasets/:id/upload/preview  (multipart CSV/JSON) -> detected columns, suggested mapping, first 20 rows, validation errors
 POST   /datasets/:id/upload/commit   {mapping, mode:'append'|'replace'} -> inserted count, rejected rows with reasons
-GET    /datasets/:id/records?cursor&limit&sort&filter
-POST   /datasets/:id/records         PATCH /records/:rid   DELETE /records/:rid   POST /datasets/:id/records/bulk-delete
-GET    /datasets/:id/export.csv
+GET    /datasets/:id/records?cursor&limit&sort&category&outcome&model&q&issue&from&to   -> rows with issues[], total (matching), total_all
+POST   /datasets/:id/records         PATCH /records/:rid   DELETE /records/:rid
+POST   /datasets/:id/records/bulk-update {selection: {ids}|{filter}, set: {task_category|outcome|human_baseline_minutes}}
+POST   /datasets/:id/records/bulk-delete {selection}  (at most 5,000)
+GET    /datasets/:id/export.csv?<record filters>     POST /datasets/:id/export.csv {ids}   (every column incl. extra data)
+GET    /datasets/:id/template.csv                    -> header row of the standard schema
 
 GET    /workspaces/:id/analysis?from&to&modelVersion=approved|draft|:vid&scenario=:sid
-GET    /audit?workspaceId&actor&entityType&from&to&cursor   (ws admins: their workspaces; org admins: all)
+GET    /audit?workspaceId&actor&entityType&from&to&q&cursor
+         with workspaceId: ws admins see every event ("admin" scope); viewers and editors see the activity feed ("feed" scope)
+         without workspaceId: the organization audit log, org admins only
+GET    /audit/export.csv?<same filters>
 GET    /reference                    -> seed/reference.json (public benchmarks)
 GET    /healthz
 ```
 
-Authorization matrix: viewer = read; editor = + datasets, records, draft model versions, scenarios; ws admin = + members, approve, workspace settings; org admin = everything + org defaults + users + create workspaces.
+Authorization matrix: viewer = read; editor = + datasets, records, draft model versions, scenarios, request approval; ws admin = + members, approve (four-eyes), workspace settings; org admin = everything + org defaults + users + create workspaces + the organization audit log.
+
+Activity governance: every member of a workspace sees a read-only **activity feed** limited to model-version events (created, submitted, withdrawn, approved, superseded) and dataset creation/uploads. Member, user and org-default changes, record edits and settings stay visible to workspace admins (their workspace's full log) and org admins (the organization audit log). Navigation hides entries that would only lead to a lock screen.
 
 ## 7. Web app — information architecture
 
@@ -180,7 +200,8 @@ Persistent left sidebar (collapsible to icons, < 1024px becomes a drawer):
 - **Workspaces** list, then nested for the current workspace: *Analysis · Datasets · ROI model · Members · Activity*
 - **Benchmarks** (public reference data, read-only)
 - **Admin** (org admins): *Org defaults · Users · Audit log*
-- Footer: current user, role badge, sign out; "Development mode" badge when AUTH_MODE=dev
+- Footer: current user and their role in the current workspace ("Admin · HR Service Delivery"; outside a workspace "Member · 2 workspaces"), sign out; "Development mode" badge when AUTH_MODE=dev, a "Demo sign-in enabled" banner in production demo mode
+- The ROI model item shows a count of drafts awaiting approval; the sidebar collapses to icons below 1280px so wide tables keep their columns
 
 Top bar per page: breadcrumb, page title, primary action on the right, period picker (Last 30/90 days, QTD, YTD, custom) where relevant, and a model selector showing which model version produced the numbers ("Approved v3 · Base" / "Draft v4" / scenario).
 
@@ -191,7 +212,17 @@ Top bar per page: breadcrumb, page title, primary action on the right, period pi
 4. **Dataset detail** — header with metadata (editable inline), tabs: *Records* (virtualised editable grid: inline cell editing with validation, add row, multi-select delete, sort, filter by category/outcome/model, search), *Upload* (stepper: choose file → map columns with auto-suggested mapping and per-column type check → preview with row-level errors → commit append/replace), *Settings* (rename, description, archive). Export CSV.
 5. **ROI model** — left: version history list (status chips, author, date, approval). Main: parameter editor in grouped sections (Labour rates, Token prices, Category baselines, Oversight & quality, Fixed costs) using editable tables and number inputs with units; values inherited from org defaults are shown as such with "override" affordance. Right rail: **live impact preview** — recomputes net value/ROI with the engine as you type, showing delta vs approved version. Actions: Save draft, Submit/Approve (if permitted), Diff vs approved (side-by-side changed params). Scenarios tab: create named scenarios as overrides (e.g. "Conservative: rates −15%, partial credit 0.3"), compare up to 3 side-by-side.
 6. **Members** — table with role select (admins), add member by email, remove; explains role permissions.
-7. **Activity / Audit log** — filterable timeline (actor, entity type, date range); each event expandable to show the JSON diff rendered as before/after.
+7. **Activity / Audit log** — filterable timeline (search, actor, entity type, date range in one row; CSV export of the filtered events); each event expandable to show the JSON diff rendered as before/after. Workspace members see the activity feed described in §6; the organization audit log is org-admin only.
+
+### Round-2 additions
+- **Drill-down**: every breakdown row, the KPI "How is this calculated?" popovers and the overview bars lead to the records behind the number: the records grid opens pre-filtered (`?category=&model=&issue=&from=&to=` in the URL, with "Showing N of M records").
+- **Trend**: weekly buckets for periods up to 120 days, monthly beyond; at least six buckets with earlier ones shown faded as context; the selected period shaded; a partial current bucket drawn as a hollow projected point at the run rate; a net line next to value and cost.
+- **Agent vs direct** shows n on both sides, flags categories with fewer than 30 tasks on a side ("Low sample") or with most runs lacking a baseline ("No baseline"), labels review minutes that come from the model default, combines savings into one "Saving per task" column and carries a caveat line.
+- **Approval requests**: editors request approval from a named approver; the draft shows "Awaiting approval"; the approver sees a banner on the Overview, a count in the sidebar and on the Workspaces list; the approve dialog shows the diff and the impact and requires a note.
+- **Setup checklist** on each workspace until the required steps are done (admin, agent dataset, agent data, draft, approval; direct data optional), with a "Setup N/6" chip on the Workspaces list.
+- **Records grid**: identity column sticky, value-driving columns first, outlined cells for missing baselines and unpriced models, Issues filter, bulk set category/outcome/baseline on a selection or on all matching records, export selected.
+- **Upload**: CSV template, errors and warnings shown separately (an unpriced model or a category without a baseline is a warning with an "Add price"/"Add baseline" link), and the last mapping is remembered per dataset.
+- Leaving the ROI model or org defaults with unsaved edits asks to discard or keep editing.
 8. **Org defaults** (admin) — labour rate table + token price table, versioned, with audit.
 9. **Users** (admin) — list, add, set org role.
 10. **Benchmarks** — public reference data from seed/reference.json, presented as context for setting assumptions (speed-up and automation by channel, by occupation; agent session cost by workload; agent success by human task length), each with source citation. Include "Use as category baseline" helper that pre-fills a model draft baseline for a category.

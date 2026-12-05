@@ -20,7 +20,7 @@ Open http://localhost:3000. The `app` container:
 
 Postgres 16 runs in the `db` service and keeps its data in the `pgdata` volume.
 
-Set `SESSION_SECRET` (in your shell or in an `.env` file) before you share the instance with anyone.
+The compose file runs a production build in **demo mode**: it sets `ALLOW_DEV_AUTH_IN_PRODUCTION=true` so the persona picker works, and every page shows a "Demo sign-in enabled" banner. Before you share the instance with anyone, set `AUTH_MODE=header`, a long random `SESSION_SECRET` and `ALLOW_DEV_AUTH_IN_PRODUCTION=false` (in your shell or in an `.env` file).
 
 ### Option B: Local development
 
@@ -92,7 +92,11 @@ All configuration is through environment variables; see [.env.example](.env.exam
 | `PORT` | `3000` | API (and production web) port |
 | `AUTH_MODE` | `dev` | `dev` persona picker, or `header` for SSO |
 | `AUTH_HEADER` | `x-forwarded-email` | Header carrying the signed-in email in header mode |
-| `SESSION_SECRET` | dev-only value | Signs session cookies. Required when `NODE_ENV=production`. |
+| `SESSION_SECRET` | dev-only value | Signs session cookies. In production the server refuses to start with a default or short (< 16 chars) secret. |
+| `SESSION_MAX_AGE_HOURS` | `168` | Server-side session lifetime; logout revokes the session immediately |
+| `ALLOWED_EMAIL_DOMAINS` | empty (any) | Header mode: comma-separated domains allowed to sign in |
+| `TRUST_PROXY` | `false` | Honour `X-Forwarded-Host`/`-Proto`/`-For` (set `true` only behind your proxy) |
+| `ALLOW_DEV_AUTH_IN_PRODUCTION` | `false` | Explicit opt-in to dev sign-in or a default secret under `NODE_ENV=production` (demo only; shows a banner) |
 | `COOKIE_SECURE` | `false` | Set `true` behind HTTPS |
 | `SEED_ANCHOR_DATE` | today (UTC) | Last day of generated sample activity |
 
@@ -109,7 +113,14 @@ SESSION_SECRET=<long random string>
 
 On a request that carries the header, the server either finds the user by email or creates one. A new user is a viewer of nothing until a workspace admin adds them on the **Members** page, or an org admin promotes them on **Admin → Users**. The persona picker and `/auth/dev-login` are disabled in this mode.
 
-**Make sure only the proxy can reach the app.** Anyone who can send requests to it directly could set the header themselves.
+**Make sure only the proxy can reach the app.** Anyone who can send requests to it directly could set the header themselves. Only the first value of the header is used, it must be a valid email address, and with `ALLOWED_EMAIL_DOMAINS` set it must be in one of those domains.
+
+### Security model
+
+- Sessions live in the database; the cookie only carries a signed session id. Logout revokes it and sessions expire after `SESSION_MAX_AGE_HOURS`.
+- Unsafe API requests must come from the app's own origin (`Origin` header or `Sec-Fetch-Site: same-origin`), which blocks cross-site request forgery. Behind a proxy that rewrites the host, set `TRUST_PROXY=true`.
+- Model approvals follow a four-eyes rule: nobody who created or edited a draft can approve it, except org admins. Approvals need a note and are serialized with row locks, so two admins cannot approve conflicting versions at once.
+- CSV exports neutralize spreadsheet formulas (`=`, `+`, `-`, `@` at the start of a cell get a `'` prefix) and imports undo that, so exports round-trip.
 
 Authorization is always enforced server-side. The UI only hides controls that the server would reject.
 
@@ -168,4 +179,5 @@ Run the suite headless with `--trace off`, which is the default in the scripts. 
 
 - CSV upload previews are staged in server memory. Run a single server instance, or use sticky sessions.
 - A model version reads the **current** org defaults for anything it doesn't override. Publishing new org defaults therefore changes the numbers of versions that inherit them. Every publish is versioned and audited.
-- Only workspace admins and org admins can read the activity log.
+- Viewers and editors see a workspace activity feed of model-version and dataset events only; the full log is for workspace admins, and the organization audit log for org admins.
+- Approval requests appear in the app (Overview banner, sidebar count); there are no email notifications.
