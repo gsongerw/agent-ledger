@@ -195,13 +195,32 @@ export function parseDateValue(v: unknown): Date | null {
   return d;
 }
 
-function parseNumber(v: unknown): number | null {
+/** "1,5" could mean 1.5 (European decimal) or 15 — never guess. */
+const AMBIGUOUS_COMMA = /^-?\d+,\d+$/;
+const THOUSANDS = /^-?\d{1,3}(,\d{3})+(\.\d+)?$/;
+
+/**
+ * Parses a number. Commas are accepted only as thousands separators in the
+ * strict form 1,234 or 12,345,678.9; anything else with a comma is rejected.
+ */
+export function parseNumber(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (typeof v !== 'string') return null;
-  const s = v.trim().replace(/[, _]/g, '');
+  let s = v.trim().replace(/[ _]/g, '');
+  if (s.includes(',')) {
+    if (!THOUSANDS.test(s)) return null;
+    s = s.replace(/,/g, '');
+  }
   if (!/^-?\d*\.?\d+(e[+-]?\d+)?$/i.test(s)) return null;
   const n = Number(s);
   return Number.isFinite(n) ? n : null;
+}
+
+function notANumber(v: unknown): string {
+  const s = String(v).trim();
+  return AMBIGUOUS_COMMA.test(s)
+    ? `"${s}" is ambiguous: use a dot for decimals (${s.replace(',', '.')}) or no separator`
+    : `"${s}" is not a number`;
 }
 
 /**
@@ -237,7 +256,7 @@ export function normalizeRecord(raw: Record<string, unknown>, kind: DatasetKind)
       }
       case 'int': {
         const n = parseNumber(v);
-        if (n === null) errors.push({ field: spec.key, message: `"${String(v)}" is not a number` });
+        if (n === null) errors.push({ field: spec.key, message: notANumber(v) });
         else if (!Number.isInteger(n)) errors.push({ field: spec.key, message: `${spec.label} must be a whole number` });
         else if (n < 0) errors.push({ field: spec.key, message: `${spec.label} cannot be negative` });
         else if (n > 2_000_000_000) errors.push({ field: spec.key, message: `${spec.label} is too large` });
@@ -246,7 +265,7 @@ export function normalizeRecord(raw: Record<string, unknown>, kind: DatasetKind)
       }
       case 'number': {
         const n = parseNumber(v);
-        if (n === null) errors.push({ field: spec.key, message: `"${String(v)}" is not a number` });
+        if (n === null) errors.push({ field: spec.key, message: notANumber(v) });
         else if (n < 0) errors.push({ field: spec.key, message: `${spec.label} cannot be negative` });
         else if (n > 100_000) errors.push({ field: spec.key, message: `${spec.label} is too large` });
         else (out as Record<string, unknown>)[spec.key] = n;
@@ -381,7 +400,7 @@ export function applyMapping(row: Record<string, string>, mapping: Record<string
 export function inferType(samples: string[]): 'integer' | 'number' | 'datetime' | 'text' | 'empty' {
   const vals = samples.filter((s) => s !== '' && s !== undefined && s !== null);
   if (vals.length === 0) return 'empty';
-  if (vals.every((v) => /^-?[\d,]+$/.test(v.trim()))) return 'integer';
+  if (vals.every((v) => /^-?\d+$/.test(v.trim()) || THOUSANDS.test(v.trim()))) return 'integer';
   if (vals.every((v) => parseNumber(v) !== null)) return 'number';
   if (vals.every((v) => /\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}/.test(v) && parseDateValue(v) !== null)) return 'datetime';
   return 'text';

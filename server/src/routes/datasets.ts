@@ -1,9 +1,9 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { and, asc, desc, eq, isNull, max, min, sql } from 'drizzle-orm';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { and, asc, desc, eq, inArray, isNull, max, min, or, sql, type SQL } from 'drizzle-orm';
 import { parse as parseCsv } from 'csv-parse';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { datasets, records, users } from '../db/schema';
+import { auditEvents, datasets, records, users } from '../db/schema';
 import { requireUser, type AuthUser } from '../context';
 import { requireWorkspace, ROLE_RANK } from '../authz';
 import { audit, changedFields } from '../audit';
@@ -21,6 +21,8 @@ import {
   type FieldError,
 } from '../services/records';
 import type { DB } from '../db/client';
+import { attachmentHeader, csvUnescape, safeStringifier } from '../csv';
+import { issueContext, recordConditions, recordFilterQuery, type IssueContext } from '../services/recordFilter';
 
 type Dataset = typeof datasets.$inferSelect;
 
@@ -108,7 +110,39 @@ function checkMapping(mapping: Record<string, string | null>, columns: string[],
   if (new Set(used).size !== used.length) throw badRequest('Each column can feed only one field');
 }
 
-function previewPayload(s: StagedUpload, mapping: Record<string, string | null>, kind: Dataset['kind']) {
+/**
+ * Warnings never block an import: the rows are valid but will be flagged in analysis
+ * (a model with no token price, a category with no baseline).
+ */
+function uploadWarnings(s: StagedUpload, mapping: Record<string, string | null>, kind: Dataset['kind'], ctx: IssueContext | null) {
+  if (kind !== 'agent_runs' || !ctx) return [];
+  const models = new Map<string, number>();
+  const categories = new Map<string, number>();
+  for (const row of s.rows) {
+    const { value } = normalizeRecord(applyMapping(row, mapping), kind);
+    if (!value) continue;
+    if (!ctx.hasFallback && value.model && !ctx.pricedModels.includes(value.model)) models.set(value.model, (models.get(value.model) ?? 0) + 1);
+    if (value.human_baseline_minutes === null && !ctx.baselineCategories.includes(value.task_category)) {
+      categories.set(value.task_category, (categories.get(value.task_category) ?? 0) + 1);
+    }
+  }
+  return [
+    ...[...models].map(([model, count]) => ({
+      kind: 'unpriced_model' as const,
+      value: model,
+      count,
+      message: `${count.toLocaleString('en-US')} row${count === 1 ? '' : 's'} use model ${model}, which has no token price. Token cost will count as $0 until you add one.`,
+    })),
+    ...[...categories].map(([category, count]) => ({
+      kind: 'missing_baseline' as const,
+      value: category,
+      count,
+      message: `${count.toLocaleString('en-US')} row${count === 1 ? '' : 's'} in "${category}" have no human baseline and the model has none for this category, so they will earn no value until you add one.`,
+    })),
+  ];
+}
+
+function previewPayload(s: StagedUpload, mapping: Record<string, string | null>, kind: Dataset['kind'], ctx: IssueContext | null = null) {
   const v = validateRows(s.rows, mapping, kind);
   return {
     upload_id: s.id,
@@ -127,6 +161,7 @@ function previewPayload(s: StagedUpload, mapping: Record<string, string | null>,
     mapping,
     rows: s.rows.slice(0, 20).map((raw, i) => ({ row: i + 1, raw, errors: v.rowErrors.get(i) ?? [] })),
     validation: { valid_count: v.valid_count, error_count: v.error_count, errors: v.errors },
+    warnings: uploadWarnings(s, mapping, kind, ctx),
   };
 }
 
@@ -169,6 +204,7 @@ async function readUpload(req: FastifyRequest, limitBytes: number): Promise<{ fi
   try {
     for await (const rec of parser as AsyncIterable<Record<string, string>>) {
       if (rows.length === 0) columns = Object.keys(rec);
+      for (const k of Object.keys(rec)) if (typeof rec[k] === 'string') rec[k] = csvUnescape(rec[k]);
       rows.push(rec);
       if (rows.length > MAX_ROWS) throw badRequest(`Uploads are limited to ${MAX_ROWS.toLocaleString()} rows`);
     }
@@ -204,10 +240,45 @@ export async function datasetRoutes(app: FastifyInstance) {
           : and(eq(datasets.workspaceId, ws.id), isNull(datasets.archivedAt)),
       )
       .orderBy(asc(datasets.name));
+    // Data-quality issues (runs without a baseline or with an unpriced model) and the last upload per dataset.
+    const ctx = await issueContext(db, ws.id);
+    const issueCounts = new Map<string, number>();
+    for (const r of rows) {
+      if (r.d.kind !== 'agent_runs' || r.count === 0) continue;
+      const conds = recordConditions(r.d.id, { issue: 'missing_baseline' }, ctx, 'agent_runs');
+      const unpriced = recordConditions(r.d.id, { issue: 'unpriced_model' }, ctx, 'agent_runs');
+      const [row] = await db
+        .select({ n: sql<number>`count(*)`.mapWith(Number) })
+        .from(records)
+        .where(or(and(...conds), and(...unpriced)));
+      issueCounts.set(r.d.id, row?.n ?? 0);
+    }
+    const uploads = rows.length
+      ? await db
+          .select({ id: auditEvents.entityId, at: auditEvents.at, actor: users.name, summary: auditEvents.summary })
+          .from(auditEvents)
+          .leftJoin(users, eq(users.id, auditEvents.actorUserId))
+          .where(
+            and(
+              eq(auditEvents.entityType, 'dataset'),
+              eq(auditEvents.action, 'upload'),
+              inArray(
+                auditEvents.entityId,
+                rows.map((r) => r.d.id),
+              ),
+            ),
+          )
+          .orderBy(desc(auditEvents.id))
+      : [];
+    const lastUpload = new Map<string, { at: string; by: string | null }>();
+    for (const u of uploads) if (!lastUpload.has(u.id)) lastUpload.set(u.id, { at: u.at.toISOString(), by: u.actor });
     return pageList(
       rows.map((r) => ({
         ...serializeDataset(r.d),
         owner: r.owner?.id ? r.owner : null,
+        issue_count: issueCounts.get(r.d.id) ?? 0,
+        last_upload: lastUpload.get(r.d.id) ?? null,
+        in_analysis: !r.d.archivedAt,
         record_count: r.count,
         first_at: r.firstAt ? new Date(r.firstAt).toISOString() : null,
         last_at: r.lastAt ? new Date(r.lastAt).toISOString() : null,
@@ -219,6 +290,7 @@ export async function datasetRoutes(app: FastifyInstance) {
   app.post('/workspaces/:id/datasets', async (req, reply) => {
     const user = requireUser(req);
     const { id } = z.object({ id: z.string().min(1) }).parse(req.params);
+    const { ws } = await requireWorkspace(db, user, id, 'editor');
     const body = z
       .object({
         name: z.string().trim().min(1).max(120),
@@ -227,7 +299,6 @@ export async function datasetRoutes(app: FastifyInstance) {
         source_note: z.string().trim().max(500).default(''),
       })
       .parse(req.body);
-    const { ws } = await requireWorkspace(db, user, id, 'editor');
     const created = await db.transaction(async (tx) => {
       const [d] = await tx
         .insert(datasets)
@@ -284,6 +355,7 @@ export async function datasetRoutes(app: FastifyInstance) {
   app.patch('/datasets/:id', async (req) => {
     const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { dataset, ws } = await datasetContext(db, user, id, 'editor');
     const body = z
       .object({
         name: z.string().trim().min(1).max(120).optional(),
@@ -291,7 +363,6 @@ export async function datasetRoutes(app: FastifyInstance) {
         source_note: z.string().trim().max(500).optional(),
       })
       .parse(req.body);
-    const { dataset, ws } = await datasetContext(db, user, id, 'editor');
     const updated = await db.transaction(async (tx) => {
       const [d] = await tx
         .update(datasets)
@@ -344,31 +415,45 @@ export async function datasetRoutes(app: FastifyInstance) {
   app.post('/datasets/:id/upload/preview', async (req) => {
     const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset } = await datasetContext(db, user, id, 'editor');
+    const { dataset, ws } = await datasetContext(db, user, id, 'editor');
     const parsed = await readUpload(req, config.uploadLimitBytes);
     if (parsed.rows.length === 0) throw badRequest('The file has no data rows');
     sweep();
     const s: StagedUpload = { id: randomUUID(), datasetId: id, userId: user.id, createdAt: Date.now(), ...parsed };
     staged.set(s.id, s);
-    return previewPayload(s, suggestMapping(s.columns, dataset.kind), dataset.kind);
+    // Re-use the dataset's last mapping where its columns are present in this file; otherwise suggest one.
+    const suggested = suggestMapping(s.columns, dataset.kind);
+    const remembered = dataset.columnMapping ?? {};
+    const mapping: Record<string, string | null> = { ...suggested };
+    let reused = false;
+    for (const [field, col] of Object.entries(remembered)) {
+      if (col && s.columns.includes(col) && field in mapping) {
+        for (const [f, c] of Object.entries(mapping)) if (c === col && f !== field) mapping[f] = null;
+        mapping[field] = col;
+        reused = true;
+      }
+    }
+    const ctx = dataset.kind === 'agent_runs' ? await issueContext(db, ws.id) : null;
+    return { ...previewPayload(s, mapping, dataset.kind, ctx), mapping_source: reused ? 'remembered' : 'suggested' };
   });
 
   app.post('/datasets/:id/upload/validate', async (req) => {
     const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { dataset, ws } = await datasetContext(db, user, id, 'editor');
     const body = z.object({ upload_id: z.string().uuid(), mapping: mappingSchema }).parse(req.body);
-    const { dataset } = await datasetContext(db, user, id, 'editor');
     const s = getStaged(body.upload_id, id, user.id);
-    return previewPayload(s, body.mapping, dataset.kind);
+    const ctx = dataset.kind === 'agent_runs' ? await issueContext(db, ws.id) : null;
+    return previewPayload(s, body.mapping, dataset.kind, ctx);
   });
 
   app.post('/datasets/:id/upload/commit', async (req) => {
     const user = requireUser(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { dataset, ws } = await datasetContext(db, user, id, 'editor');
     const body = z
       .object({ upload_id: z.string().uuid(), mapping: mappingSchema, mode: z.enum(['append', 'replace']).default('append') })
       .parse(req.body);
-    const { dataset, ws } = await datasetContext(db, user, id, 'editor');
     const s = getStaged(body.upload_id, id, user.id);
     checkMapping(body.mapping, s.columns, dataset.kind);
 
@@ -409,28 +494,29 @@ export async function datasetRoutes(app: FastifyInstance) {
     return { inserted: valid.length, replaced: result.removed, rejected_count: rejected.length, rejected: rejected.slice(0, 200) };
   });
 
-  app.get('/datasets/:id/export.csv', async (req, reply) => {
-    const user = requireUser(req);
-    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset } = await datasetContext(db, user, id, 'viewer');
+  /**
+   * CSV export. GET exports the whole dataset or the records matching the grid filters
+   * (same query params as the records list); POST `{ids}` exports a selection.
+   * Extra (unmapped) columns are included, text cells are formula-escaped, and the
+   * file re-imports unchanged.
+   */
+  async function exportCsv(reply: FastifyReply, dataset: Dataset, where: SQL, suffix = '') {
     const fields = fieldsFor(dataset.kind).map((f) => f.key);
-    const { stringify } = await import('csv-stringify');
-    const stringifier = stringify({ header: true, columns: fields });
-    const filename = `${dataset.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase() || 'dataset'}.csv`;
+    const extraKeys = (
+      await db.execute<{ k: string }>(
+        sql`select distinct jsonb_object_keys(${records.extra}) as k from ${records} where ${where} and jsonb_typeof(${records.extra}) = 'object' order by 1 limit 200`,
+      )
+    ).map((r) => r.k);
+    const extraColumns = extraKeys.map((k) => ({ key: `extra:${k}`, header: (fields as string[]).includes(k) ? `extra_${k}` : k }));
+    const stringifier = safeStringifier([...fields.map((f) => ({ key: f, header: f })), ...extraColumns]);
     reply.header('content-type', 'text/csv; charset=utf-8');
-    reply.header('content-disposition', `attachment; filename="${filename}"`);
+    reply.header('content-disposition', attachmentHeader(`${dataset.name}${suffix}`));
     (async () => {
       const pageSize = 5000;
       for (let offset = 0; ; offset += pageSize) {
-        const rows = await db
-          .select()
-          .from(records)
-          .where(eq(records.datasetId, id))
-          .orderBy(asc(records.occurredAt), asc(records.id))
-          .limit(pageSize)
-          .offset(offset);
+        const rows = await db.select().from(records).where(where).orderBy(asc(records.occurredAt), asc(records.id)).limit(pageSize).offset(offset);
         for (const r of rows) {
-          stringifier.write({
+          const row: Record<string, unknown> = {
             occurred_at: r.occurredAt.toISOString(),
             task_category: r.taskCategory,
             task_ref: r.taskRef ?? '',
@@ -443,13 +529,59 @@ export async function datasetRoutes(app: FastifyInstance) {
             outcome: r.outcome,
             human_baseline_minutes: r.humanBaselineMinutes ?? '',
             review_minutes: r.reviewMinutes ?? '',
-          });
+          };
+          for (const k of extraKeys) {
+            const v = r.extra?.[k];
+            row[`extra:${k}`] = v === undefined || v === null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+          }
+          stringifier.write(row);
         }
         if (rows.length < pageSize) break;
       }
       stringifier.end();
     })().catch((e) => stringifier.destroy(e as Error));
     return reply.send(stringifier);
+  }
+
+  app.get('/datasets/:id/export.csv', async (req, reply) => {
+    const user = requireUser(req);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { dataset, ws } = await datasetContext(db, user, id, 'viewer');
+    const q = recordFilterQuery.parse(req.query);
+    const filtered = Object.values(q).some((v) => v !== undefined && v !== '');
+    const ctx = filtered && dataset.kind === 'agent_runs' ? await issueContext(db, ws.id, q.version) : null;
+    return exportCsv(reply, dataset, and(...recordConditions(id, q, ctx, dataset.kind))!, filtered ? '-filtered' : '');
   });
 
+  /** A CSV template with the standard headers and two example rows for this dataset kind. */
+  app.get('/datasets/:id/template.csv', async (req, reply) => {
+    const user = requireUser(req);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { dataset } = await datasetContext(db, user, id, 'viewer');
+    const fields = fieldsFor(dataset.kind).map((f) => f.key);
+    const examples: Record<string, unknown>[] =
+      dataset.kind === 'agent_runs'
+        ? [
+            { occurred_at: '2026-01-15T09:30:00Z', task_category: 'Invoice matching', task_ref: 'INV-1001', actor: 'invoice-bot', model: 'claude-sonnet-4.5', tokens_in: 18000, tokens_out: 1200, tokens_cached: 6000, duration_minutes: 2.5, outcome: 'success', human_baseline_minutes: 12, review_minutes: 1.5 },
+            { occurred_at: '2026-01-15T10:05:00Z', task_category: 'Invoice matching', task_ref: 'INV-1002', actor: 'invoice-bot', model: 'claude-sonnet-4.5', tokens_in: 22000, tokens_out: 900, tokens_cached: '', duration_minutes: 3, outcome: 'failed', human_baseline_minutes: '', review_minutes: '' },
+          ]
+        : [
+            { occurred_at: '2026-01-15T09:30:00Z', task_category: 'Invoice matching', task_ref: 'INV-0991', actor: 'AP team', duration_minutes: 14, outcome: 'success' },
+            { occurred_at: '2026-01-15T11:10:00Z', task_category: 'Vendor onboarding', task_ref: 'VEN-210', actor: 'AP team', duration_minutes: 35, outcome: '' },
+          ];
+    const stringifier = safeStringifier(fields);
+    reply.header('content-type', 'text/csv; charset=utf-8');
+    reply.header('content-disposition', attachmentHeader(`${dataset.kind === 'agent_runs' ? 'agent-runs' : 'direct-tasks'}-template`));
+    for (const e of examples) stringifier.write(e);
+    stringifier.end();
+    return reply.send(stringifier);
+  });
+
+  app.post('/datasets/:id/export.csv', async (req, reply) => {
+    const user = requireUser(req);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { dataset } = await datasetContext(db, user, id, 'viewer');
+    const body = z.object({ ids: z.array(z.string().uuid()).min(1).max(5000) }).parse(req.body);
+    return exportCsv(reply, dataset, and(eq(records.datasetId, id), inArray(records.id, body.ids))!, '-selected');
+  });
 }

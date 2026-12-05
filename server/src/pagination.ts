@@ -1,14 +1,16 @@
+import { badRequest } from './errors';
 import { z } from 'zod';
 
 export const pageQuery = z.object({
-  cursor: z.string().optional(),
+  cursor: z.string().max(40).optional(),
   limit: z.coerce.number().int().min(1).max(5000).optional(),
 });
 
 export function decodeCursor(cursor: string | undefined): number {
   if (!cursor) return 0;
   const n = Number(Buffer.from(cursor, 'base64url').toString('utf8'));
-  return Number.isInteger(n) && n >= 0 ? n : 0;
+  if (!Number.isInteger(n) || n < 0 || n > 10_000_000) throw badRequest('Invalid cursor');
+  return n;
 }
 
 export function encodeCursor(offset: number): string {

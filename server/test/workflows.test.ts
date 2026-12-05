@@ -147,9 +147,11 @@ describe('dataset workflow (A7)', () => {
     expect(exp.statusCode).toBe(200);
     expect(exp.headers['content-type']).toContain('text/csv');
     const csv = exp.body;
-    expect(csv.split('\n')[0]).toBe(
-      'occurred_at,task_category,task_ref,actor,model,tokens_in,tokens_out,tokens_cached,duration_minutes,outcome,human_baseline_minutes,review_minutes',
-    );
+    // Standard columns first, then the extra (unmapped) columns kept from the upload.
+    expect(csv.split('\n')[0]!.startsWith(
+      'occurred_at,task_category,task_ref,actor,model,tokens_in,tokens_out,tokens_cached,duration_minutes,outcome,human_baseline_minutes,review_minutes,',
+    )).toBe(true);
+    expect(exp.headers['content-disposition']).toContain("filename*=UTF-8''");
     const before = (await call(ctx, 'sam', 'GET', `/datasets/${datasetId}/records?sort=task_ref:asc`)).json().items;
 
     const ds2 = (await call(ctx, 'sam', 'POST', `/workspaces/${ids['finance-operations']}/datasets`, { name: 'Round trip', kind: 'agent_runs' })).json();
@@ -160,7 +162,7 @@ describe('dataset workflow (A7)', () => {
     expect(commit.json().inserted).toBe(before.length);
     const after = (await call(ctx, 'sam', 'GET', `/datasets/${ds2.id}/records?sort=task_ref:asc`)).json().items;
     const strip = (r: Record<string, unknown>) => {
-      const { id: _id, dataset_id: _d, extra: _e, ...rest } = r;
+      const { id: _id, dataset_id: _d, ...rest } = r;
       return rest;
     };
     expect(after.map(strip)).toEqual(before.map(strip));
@@ -211,15 +213,21 @@ describe('ROI model workflow (A8)', () => {
     const created = await call(ctx, 'jordan', 'POST', `/workspaces/${ws()}/model/versions`, { params: { partial_credit: 0.45 }, notes: 'Jordan draft' });
     expect(created.statusCode).toBe(201);
     expect(created.json().version).toBe(4);
-    const self = await call(ctx, 'jordan', 'POST', `/model-versions/${created.json().id}/approve`);
+    const self = await call(ctx, 'jordan', 'POST', `/model-versions/${created.json().id}/approve`, { note: 'Looks right' });
     expect(self.statusCode).toBe(403);
     expect(self.json().error.message).toContain('someone else');
   });
 
   it('ws admin approves; previous approved becomes superseded; analysis reflects it', async () => {
     const before = (await call(ctx, 'jordan', 'GET', `/workspaces/${ws()}/analysis?from=${PERIOD.from}&to=${PERIOD.to}`)).json();
-    const res = await call(ctx, 'jordan', 'POST', `/model-versions/${draftId}/approve`);
+    // Jordan edited this draft (labour rate above), so four-eyes blocks him; an approval note is required.
+    const blocked = await call(ctx, 'jordan', 'POST', `/model-versions/${draftId}/approve`, { note: 'Checked the rates' });
+    expect(blocked.statusCode).toBe(403);
+    expect(blocked.json().error.message).toContain('You edited this draft');
+    expect((await call(ctx, 'avery', 'POST', `/model-versions/${draftId}/approve`, {})).statusCode).toBe(400);
+    const res = await call(ctx, 'avery', 'POST', `/model-versions/${draftId}/approve`, { note: 'Checked the policy question rate against payroll' });
     expect(res.statusCode).toBe(200);
+    expect(res.json().approval_note).toBe('Checked the policy question rate against payroll');
     expect(res.json().status).toBe('approved');
     const model = (await call(ctx, 'jordan', 'GET', `/workspaces/${ws()}/model`)).json();
     expect(model.versions.find((v: { id: string }) => v.id === approvedId).status).toBe('superseded');
@@ -228,7 +236,7 @@ describe('ROI model workflow (A8)', () => {
     expect(after.model_version.version).toBe(3);
     expect(after.analysis.totals.net_usd).not.toBeCloseTo(before.analysis.totals.net_usd, 0);
     expect((await call(ctx, 'jordan', 'PATCH', `/model-versions/${draftId}`, { notes: 'x' })).statusCode).toBe(409);
-    expect((await call(ctx, 'jordan', 'POST', `/model-versions/${draftId}/approve`)).statusCode).toBe(409);
+    expect((await call(ctx, 'avery', 'POST', `/model-versions/${draftId}/approve`, { note: 'again' })).statusCode).toBe(409);
   });
 
   it('scenarios can be created, edited and deleted by editors', async () => {
@@ -282,9 +290,12 @@ describe('audit trail (A10)', () => {
 
     const hr = (await call(ctx, 'jordan', 'GET', `/audit?workspaceId=${ids['hr-service-delivery']}&limit=200`)).json().items;
     const hrActions = hr.filter((e: { actor: { name: string } | null }) => e.actor?.name === 'Jordan Patel').map((e: { entity_type: string; action: string }) => `${e.entity_type}:${e.action}`);
-    for (const a of ['model_version:update', 'model_version:approve', 'model_version:supersede', 'model_version:create', 'membership:create', 'membership:update', 'membership:delete', 'scenario:create']) {
+    for (const a of ['model_version:update', 'model_version:create', 'membership:create', 'membership:update', 'membership:delete', 'scenario:create']) {
       expect(hrActions).toContain(a);
     }
+    const averyActions = hr.filter((e: { actor: { name: string } | null }) => e.actor?.name === 'Avery Chen').map((e: { entity_type: string; action: string }) => `${e.entity_type}:${e.action}`);
+    expect(averyActions).toContain('model_version:approve');
+    expect(averyActions).toContain('model_version:supersede');
     const roleChange = hr.find((e: { entity_type: string; action: string }) => e.entity_type === 'membership' && e.action === 'update');
     expect(roleChange.diff).toEqual({ before: { user: 'riley.brooks@example.com', role: 'editor' }, after: { user: 'riley.brooks@example.com', role: 'viewer' } });
     const rateChange = hr.find((e: { entity_type: string; action: string }) => e.entity_type === 'model_version' && e.action === 'update');
@@ -301,11 +312,23 @@ describe('audit trail (A10)', () => {
     expect(byActor.items.every((e: { actor: { id: string } }) => e.actor.id === ctx.users.sam)).toBe(true);
   });
 
-  it('ws admins only see their workspaces; others are refused', async () => {
-    const jordanAll = (await call(ctx, 'jordan', 'GET', '/audit?limit=200')).json().items;
-    expect(new Set(jordanAll.map((e: { workspace: { slug: string } }) => e.workspace.slug))).toEqual(new Set(['hr-service-delivery']));
+  it('org log is org-admin only; ws admins see everything in their workspace; members see the read-only feed', async () => {
+    expect((await call(ctx, 'jordan', 'GET', '/audit?limit=200')).statusCode).toBe(403);
+    const jordanHr = (await call(ctx, 'jordan', 'GET', `/audit?workspaceId=${ids['hr-service-delivery']}&limit=200`)).json();
+    expect(jordanHr.scope).toBe('admin');
+    expect(jordanHr.items.some((e: { entity_type: string }) => e.entity_type === 'membership')).toBe(true);
     expect((await call(ctx, 'jordan', 'GET', `/audit?workspaceId=${ids['finance-operations']}`)).statusCode).toBe(403);
-    expect((await call(ctx, 'morgan', 'GET', `/audit?workspaceId=${ids['finance-operations']}`)).statusCode).toBe(403);
+    // Morgan is a viewer: model-version lifecycle and dataset uploads only.
+    const feed = (await call(ctx, 'morgan', 'GET', `/audit?workspaceId=${ids['hr-service-delivery']}&limit=200`)).json();
+    expect(feed.scope).toBe('feed');
+    expect(feed.items.length).toBeGreaterThan(0);
+    const kinds = new Set(feed.items.map((e: { entity_type: string; action: string }) => `${e.entity_type}:${e.action}`));
+    for (const k of kinds) expect(['model_version:create', 'model_version:submit', 'model_version:withdraw', 'model_version:approve', 'model_version:supersede', 'dataset:create', 'dataset:upload']).toContain(k);
+    expect(kinds.has('model_version:approve')).toBe(true);
+    expect(kinds.has('dataset:upload')).toBe(true);
+    // Filtering for member changes as a viewer returns nothing.
+    const members = (await call(ctx, 'morgan', 'GET', `/audit?workspaceId=${ids['hr-service-delivery']}&entityType=membership`)).json();
+    expect(members.items).toHaveLength(0);
   });
 
   it('audit events are append-only at the database level', async () => {

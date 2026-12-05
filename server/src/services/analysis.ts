@@ -2,6 +2,7 @@ import { and, desc, eq, gte, isNull, lt, max, sql } from 'drizzle-orm';
 import {
   addDays,
   analyzeResults,
+  daysInPeriod,
   computeResults,
   computeScenario,
   previousPeriod,
@@ -12,19 +13,20 @@ import {
   type Period,
   type RoiParams,
   type Totals,
+  type Trend,
+  trendBuckets,
 } from '@agent-ledger/engine';
 import { z } from 'zod';
+import { isoDay } from '../validation';
 import type { DB } from '../db/client';
-import { datasets, orgDefaults, records, roiModels, roiModelVersions, scenarios, type VersionStatus } from '../db/schema';
+import { datasets, orgDefaults, records, roiModels, roiModelVersions, scenarios, users, type VersionStatus } from '../db/schema';
 import { badRequest, notFound } from '../errors';
 import type { Workspace } from '../authz';
 import { isUuid } from '../authz';
 
-const dayRe = /^\d{4}-\d{2}-\d{2}$/;
-
 export const periodQuery = z.object({
-  from: z.string().regex(dayRe, 'Use YYYY-MM-DD').optional(),
-  to: z.string().regex(dayRe, 'Use YYYY-MM-DD').optional(),
+  from: isoDay.optional(),
+  to: isoDay.optional(),
 });
 
 export function todayUtc(): string {
@@ -36,6 +38,7 @@ export function parsePeriod(q: { from?: string; to?: string }): Period {
   const to = q.to ?? todayUtc();
   const from = q.from ?? addDays(to, -89);
   if (from > to) throw badRequest('"from" must be on or before "to"');
+  if (daysInPeriod({ from, to }) > 3700) throw badRequest('Periods are limited to 10 years');
   return { from, to };
 }
 
@@ -198,8 +201,17 @@ export async function dataFreshness(db: DB, workspaceId: string) {
   };
 }
 
-export function versionSummary(v: VersionRow | null) {
-  return v ? { id: v.id, version: v.version, status: v.status, approved_at: v.approvedAt?.toISOString() ?? null } : null;
+export async function versionSummary(db: DB, v: VersionRow | null) {
+  if (!v) return null;
+  const [approver] = v.approvedBy ? await db.select({ name: users.name }).from(users).where(eq(users.id, v.approvedBy)) : [];
+  return {
+    id: v.id,
+    version: v.version,
+    status: v.status,
+    approved_at: v.approvedAt?.toISOString() ?? null,
+    approved_by_name: approver?.name ?? null,
+    awaiting_approval: v.status === 'draft' && !!v.submittedAt,
+  };
 }
 
 export interface WorkspaceAnalysis {
@@ -207,13 +219,15 @@ export interface WorkspaceAnalysis {
   status: 'ok' | 'no_model';
   period: Period;
   previous_period: Period;
-  model_version: ReturnType<typeof versionSummary>;
+  model_version: Awaited<ReturnType<typeof versionSummary>>;
   scenario: { id: string; name: string } | null;
   org_defaults_version: number | null;
   params: RoiParams | null;
   analysis: Analysis | null;
   previous_totals: Totals | null;
-  data: Awaited<ReturnType<typeof dataFreshness>>;
+  /** Weekly (<=120 days) or monthly buckets with prior context and run-rate projection for a partial bucket. */
+  trend: Trend | null;
+  data: Awaited<ReturnType<typeof dataFreshness>> & { period_agent_runs: number; period_direct_tasks: number };
   computed_ms: number;
 }
 
@@ -240,7 +254,6 @@ export async function analyzeWorkspace(
     period: opts.period,
     previous_period: prev,
     org_defaults_version: defaults?.version ?? null,
-    data,
   };
 
   if (!version) {
@@ -252,6 +265,8 @@ export async function analyzeWorkspace(
       params: null,
       analysis: null,
       previous_totals: null,
+      trend: null,
+      data: { ...data, period_agent_runs: 0, period_direct_tasks: 0 },
       computed_ms: 0,
     };
     cacheSet(key, result);
@@ -272,15 +287,19 @@ export async function analyzeWorkspace(
   const previous = computeResults(inputs.runs, inputs.direct, params, prev);
   const analysis = analyzeResults(current, params, opts.period);
   const previousAnalysis = analyzeResults(previous, params, prev);
+  const range = { from: prev.from, to: opts.period.to };
+  const trend = trendBuckets(computeResults(inputs.runs, [], params, range).runs, params, opts.period, range);
 
   const result: WorkspaceAnalysis = {
     ...base,
     status: 'ok',
-    model_version: versionSummary(version),
+    model_version: await versionSummary(db, version),
     scenario,
     params,
     analysis,
     previous_totals: previousAnalysis.totals,
+    trend,
+    data: { ...data, period_agent_runs: current.runs.length, period_direct_tasks: current.direct.length },
     computed_ms: 0,
   };
   cacheSet(key, result);
