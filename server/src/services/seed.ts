@@ -20,14 +20,21 @@ type AuditRow = typeof auditEvents.$inferInsert;
 
 export async function resetDatabase(db: DB): Promise<void> {
   await db.execute(
-    sql`truncate table audit_events, records, datasets, scenarios, roi_model_versions, roi_models, memberships, workspaces, org_defaults, users, organizations restart identity cascade`,
+    sql`truncate table sessions, audit_events, records, datasets, scenarios, roi_model_versions, roi_models, memberships, workspaces, org_defaults, users, organizations restart identity cascade`,
   );
   invalidateAll();
 }
 
 /** Inserts generated sample data in one transaction. Audit events are written in chronological order. */
-export async function seedDatabase(db: DB, data: SampleData, opts: { reset?: boolean } = {}) {
+export async function seedDatabase(db: DB, data: SampleData, opts: { reset?: boolean; now?: Date } = {}) {
   if (opts.reset) await resetDatabase(db);
+  // When the anchor is today, generated business-hours timestamps can lie later today.
+  // Nothing may be dated in the future: fold such times back into the hours before now.
+  const nowMs = (opts.now ?? new Date()).getTime();
+  const clamp = (d: Date | string): Date => {
+    const t = typeof d === 'string' ? new Date(d).getTime() : d.getTime();
+    return new Date(t <= nowMs ? t : nowMs - 60_000 - ((t - nowMs) % (4 * 3_600_000)));
+  };
   let recordCount = 0;
   const events: AuditRow[] = [];
 
@@ -135,9 +142,26 @@ export async function seedDatabase(db: DB, data: SampleData, opts: { reset?: boo
             createdBy: uid(v.created_by),
             createdAt: new Date(v.created_at),
             approvedBy: uid(v.approved_by),
-            approvedAt: v.approved_at ? new Date(v.approved_at) : null,
+            approvedAt: v.approved_at ? clamp(v.approved_at) : null,
+            submittedAt: v.submitted ? clamp(v.submitted.at) : null,
+            submittedBy: v.submitted ? uid(v.submitted.by) : null,
+            submittedTo: v.submitted ? uid(v.submitted.to) : null,
+            submitNote: v.submitted?.note ?? null,
           })
           .returning();
+        if (v.submitted) {
+          const toName = data.users.find((u) => u.key === v.submitted!.to)?.name ?? v.submitted.to;
+          events.push({
+            at: new Date(v.submitted.at),
+            actorUserId: uid(v.submitted.by),
+            workspaceId: wsId,
+            entityType: 'model_version',
+            entityId: row!.id,
+            action: 'submit',
+            summary: `Requested approval of draft v${v.version} from ${toName}`,
+            diff: { before: { awaiting_approval: false }, after: { awaiting_approval: true, approver: toName, note: v.submitted.note } },
+          });
+        }
         events.push({
           at: new Date(v.created_at),
           actorUserId: uid(v.created_by),
@@ -192,7 +216,7 @@ export async function seedDatabase(db: DB, data: SampleData, opts: { reset?: boo
             sourceNote: d.source_note,
             createdBy: uid(d.created_by),
             createdAt: new Date(d.created_at),
-            updatedAt: new Date(last),
+            updatedAt: clamp(last),
           })
           .returning();
         events.push({
@@ -207,7 +231,7 @@ export async function seedDatabase(db: DB, data: SampleData, opts: { reset?: boo
         });
         const values = d.records.map((r) => ({
           datasetId: row!.id,
-          occurredAt: new Date(r.occurred_at),
+          occurredAt: clamp(r.occurred_at),
           taskCategory: r.task_category,
           taskRef: r.task_ref,
           actor: r.actor,
@@ -242,6 +266,7 @@ export async function seedDatabase(db: DB, data: SampleData, opts: { reset?: boo
       }
     }
 
+    for (const e of events) e.at = clamp(e.at as Date);
     events.sort((a, b) => (a.at as Date).getTime() - (b.at as Date).getTime());
     for (let i = 0; i < events.length; i += 500) await tx.insert(auditEvents).values(events.slice(i, i + 500));
   });

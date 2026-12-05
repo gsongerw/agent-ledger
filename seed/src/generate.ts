@@ -93,6 +93,8 @@ export interface SampleVersion {
   created_at: string;
   approved_by: string | null;
   approved_at: string | null;
+  /** Approval request: the draft was submitted to this user for approval. */
+  submitted?: { by: string; to: string; at: string; note: string };
 }
 
 export interface SampleScenario {
@@ -529,6 +531,10 @@ export function generateSampleData(opts: GenerateOptions): SampleData {
       created_at: iso(addDays(anchor, -6), 11),
       approved_by: null,
       approved_at: null,
+      // Engineering's draft is waiting on its workspace admin, so approval requests show up in the sample.
+      ...(spec.slug === 'engineering-productivity'
+        ? { submitted: { by: 'avery', to: admin, at: iso(addDays(anchor, -5), 10), note: 'New licence tier from this quarter; baselines unchanged. Please check the platform cost.' } }
+        : {}),
     };
 
     const versions: SampleVersion[] = isSupport
