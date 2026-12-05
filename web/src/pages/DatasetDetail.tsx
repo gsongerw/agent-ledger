@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Archive, CalendarDays, Database, Download, FileUp, Plus, Trash2, User as UserIcon } from 'lucide-react';
 import { api, type ApiError } from '../api/client';
 import { keys, useDataset, type RecordQuery } from '../api/queries';
-import type { CommitResult, DatasetDetail, FieldInfo, RecordRow, UploadPreview } from '../api/types';
+import type { CommitResult, DatasetDetail, RecordRow, UploadPreview } from '../api/types';
 import { PageHeader, MetaItem } from '../components/PageHeader';
 import { RecordsGrid, parseCell } from '../components/RecordsGrid';
 import { useCurrentWorkspace } from '../components/WorkspaceLayout';
@@ -62,7 +62,6 @@ function AddRecordDialog({ open, onOpenChange, dataset }: { open: boolean; onOpe
     setErrors(errs);
     if (Object.keys(errs).length === 0) m.mutate(body);
   };
-  const unit = (f: FieldInfo) => (f.key.endsWith('_minutes') ? 'min' : f.key.startsWith('tokens') ? 'tok' : undefined);
   return (
     <Dialog
       open={open}
@@ -88,7 +87,6 @@ function AddRecordDialog({ open, onOpenChange, dataset }: { open: boolean; onOpe
               <>
                 {f.label}
                 {!f.required && <span className="subtle"> · optional</span>}
-                {unit(f) && <span className="subtle"> ({unit(f)})</span>}
               </>
             }
             htmlFor={`rec-${f.key}`}

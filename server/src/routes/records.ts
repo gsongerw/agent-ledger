@@ -121,7 +121,7 @@ export async function recordRoutes(app: FastifyInstance) {
         action: isBatch ? 'restore' : 'create',
         summary: !isBatch
             ? `Added record ${describe(values[0]!)} to "${dataset.name}"`
-            : `Restored ${rows.length.toLocaleString('en-US')} records in "${dataset.name}"`,
+            : `Restored ${rows.length.toLocaleString('en-US')} record${rows.length === 1 ? '' : 's'} in "${dataset.name}"`,
         diff: { after: isBatch ? { count: rows.length, records: rows.slice(0, 50).map(serializeRecord) } : serializeRecord(rows[0]!) },
       });
       return rows;
@@ -214,7 +214,7 @@ export async function recordRoutes(app: FastifyInstance) {
         entityType: 'record',
         entityId: id,
         action: 'bulk_delete',
-        summary: `Deleted ${rows.length.toLocaleString('en-US')} records from "${dataset.name}"`,
+        summary: `Deleted ${rows.length.toLocaleString('en-US')} record${rows.length === 1 ? '' : 's'} from "${dataset.name}"`,
         diff: { before: { count: rows.length, records: rows.slice(0, 50).map(serializeRecord) }, after: null },
       });
       return rows;

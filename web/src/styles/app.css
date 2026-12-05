@@ -917,6 +917,9 @@
 .timeline {
   display: flex;
   flex-direction: column;
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 .timeline__day {
   position: sticky;
@@ -936,7 +939,7 @@
   box-sizing: border-box;
   width: 100%;
   display: grid;
-  grid-template-columns: 56px 16px minmax(0, 1fr) auto;
+  grid-template-columns: 72px 16px minmax(0, 1fr) auto;
   gap: 10px;
   align-items: center;
   min-height: 40px;
@@ -950,6 +953,7 @@
   box-shadow: var(--focus-ring);
 }
 .event__time {
+  white-space: nowrap;
   font-size: var(--text-caption);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
@@ -978,11 +982,11 @@
   align-items: center;
 }
 .event__detail {
-  padding: 4px 4px 16px 82px;
+  padding: 4px 4px 16px 102px;
 }
 @media (max-width: 767px) {
   .event__row {
-    grid-template-columns: 44px 14px minmax(0, 1fr);
+    grid-template-columns: 64px 14px minmax(0, 1fr);
   }
   .event__tags {
     display: none;

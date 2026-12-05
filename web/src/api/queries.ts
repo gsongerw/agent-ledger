@@ -69,6 +69,7 @@ export const useAnalysisInputs = (slug: string, p: Period) =>
     queryKey: [...keys.inputs(slug), p.from, p.to],
     queryFn: () => api.get<AnalysisInputs>(`/workspaces/${slug}/analysis/inputs${qs({ ...p })}`),
     staleTime: 60_000,
+    enabled: !!slug,
   });
 
 export const useModel = (slug: string) => useQuery({ queryKey: keys.model(slug), queryFn: () => api.get<ModelResponse>(`/workspaces/${slug}/model`) });
