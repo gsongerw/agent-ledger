@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useBlocker } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2, Upload } from 'lucide-react';
 import { diffObjects } from '@agent-ledger/engine';
@@ -14,6 +15,7 @@ import { fmtDateTime, plural, relativeTime } from '../lib/format';
 type Rate = LabourRateRow & { _k: number };
 type Price = TokenPriceRow & { _k: number };
 let seq = 1;
+const PRICE_LABEL = { input: 'Input $/1M', output: 'Output $/1M', cached_input: 'Cached $/1M' } as const;
 
 function toMaps(rates: LabourRateRow[], prices: TokenPriceRow[]) {
   return {
@@ -42,12 +44,19 @@ export function OrgDefaultsPage() {
   }, [data]);
 
   const strip = <T extends { _k: number }>(rows: T[]) => rows.map(({ _k, ...r }) => r);
-  const changes = useMemo(
-    () => (data ? diffObjects(toMaps(data.labour_rates, data.token_prices), toMaps(strip(rates), strip(prices))) : []),
-    [data, rates, prices],
-  );
+  const changes = useMemo(() => (data ? diffObjects(toMaps(data.labour_rates, data.token_prices), toMaps(strip(rates), strip(prices))) : []), [data, rates, prices]);
   const labelChanged = data ? JSON.stringify(data.labour_rates.map((r) => r.label)) !== JSON.stringify(rates.map((r) => r.label)) : false;
   const dirty = changes.length > 0 || labelChanged;
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
+  useEffect(() => {
+    if (!dirty) return;
+    const onUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, [dirty]);
 
   const errors = useMemo(() => {
     const e: string[] = [];
@@ -145,14 +154,19 @@ export function OrgDefaultsPage() {
               </div>
               {isAdmin && (
                 <div className="section__actions">
-                  <Button icon={<Plus />} onClick={() => setRates([...rates, { key: '', label: '', loaded_hourly_usd: data?.labour_rates.find((r) => r.key === 'default')?.loaded_hourly_usd ?? 85, _k: seq++ }])}>
+                  <Button
+                    icon={<Plus />}
+                    onClick={() =>
+                      setRates([...rates, { key: '', label: '', loaded_hourly_usd: data?.labour_rates.find((r) => r.key === 'default')?.loaded_hourly_usd ?? 85, _k: seq++ }])
+                    }
+                  >
                     Add rate
                   </Button>
                 </div>
               )}
             </div>
             <div className="table-wrap">
-              <table className="table table--compact">
+              <table className="table table--compact table--stack">
                 <caption className="sr-only">Labour rates</caption>
                 <thead>
                   <tr>
@@ -171,22 +185,43 @@ export function OrgDefaultsPage() {
                 <tbody>
                   {rates.map((r) => (
                     <tr key={r._k}>
-                      <td>
+                      <td data-label="Task category">
                         {readOnly || r.key === 'default' ? (
                           <span className={r.key === 'default' ? 'cell-main' : undefined}>{r.key}</span>
                         ) : (
                           <Input size_="sm" aria-label="Task category" value={r.key} onChange={(e) => setRate(r._k, { key: e.target.value })} placeholder="e.g. Invoice matching" />
                         )}
                       </td>
-                      <td>
-                        {readOnly ? <span className="muted">{r.label || '—'}</span> : <Input size_="sm" aria-label={`Label for ${r.key || 'new rate'}`} value={r.label} onChange={(e) => setRate(r._k, { label: e.target.value })} />}
+                      <td data-label="Label">
+                        {readOnly ? (
+                          <span className="muted">{r.label || '—'}</span>
+                        ) : (
+                          <Input size_="sm" aria-label={`Label for ${r.key || 'new rate'}`} value={r.label} onChange={(e) => setRate(r._k, { label: e.target.value })} />
+                        )}
                       </td>
-                      <td className="num">
-                        <NumberInput size="sm" width={150} unit="$/h" value={r.loaded_hourly_usd} disabled={readOnly} ariaLabel={`Rate for ${r.key || 'new rate'}`} onChange={(v) => setRate(r._k, { loaded_hourly_usd: v ?? NaN })} />
+                      <td className="num" data-label="Loaded rate">
+                        <NumberInput
+                          size="sm"
+                          width={150}
+                          unit="$/h"
+                          value={r.loaded_hourly_usd}
+                          disabled={readOnly}
+                          ariaLabel={`Rate for ${r.key || 'new rate'}`}
+                          onChange={(v) => setRate(r._k, { loaded_hourly_usd: v ?? NaN })}
+                        />
                       </td>
                       {isAdmin && (
-                        <td>
-                          {r.key !== 'default' && <Button variant="danger-ghost" size="sm" iconOnly icon={<Trash2 />} aria-label={`Remove rate ${r.key || 'new row'}`} onClick={() => setRates(rates.filter((x) => x._k !== r._k))} />}
+                        <td className="stack-action">
+                          {r.key !== 'default' && (
+                            <Button
+                              variant="danger-ghost"
+                              size="sm"
+                              iconOnly
+                              icon={<Trash2 />}
+                              aria-label={`Remove rate ${r.key || 'new row'}`}
+                              onClick={() => setRates(rates.filter((x) => x._k !== r._k))}
+                            />
+                          )}
                         </td>
                       )}
                     </tr>
@@ -211,7 +246,7 @@ export function OrgDefaultsPage() {
               )}
             </div>
             <div className="table-wrap">
-              <table className="table table--compact">
+              <table className="table table--compact table--stack table--stack-prices">
                 <caption className="sr-only">Token prices</caption>
                 <thead>
                   <tr>
@@ -235,15 +270,44 @@ export function OrgDefaultsPage() {
                 <tbody>
                   {prices.map((p) => (
                     <tr key={p._k}>
-                      <td>{readOnly ? <span className="mono">{p.model}</span> : <Input size_="sm" className="mono" aria-label="Model id" value={p.model} onChange={(e) => setPrice(p._k, { model: e.target.value })} placeholder="model-id" />}</td>
+                      <td className="stack-head" data-label="Model">
+                        {readOnly ? (
+                          <span className="mono">{p.model}</span>
+                        ) : (
+                          <Input
+                            size_="sm"
+                            className="mono"
+                            aria-label="Model id"
+                            value={p.model}
+                            onChange={(e) => setPrice(p._k, { model: e.target.value })}
+                            placeholder="model-id"
+                          />
+                        )}
+                      </td>
                       {(['input', 'output', 'cached_input'] as const).map((f) => (
-                        <td key={f} className="num">
-                          <NumberInput size="sm" width={120} unit="$" step={0.05} value={p[f]} disabled={readOnly} ariaLabel={`${f.replace('_', ' ')} price for ${p.model || 'new model'}`} onChange={(v) => setPrice(p._k, { [f]: v ?? 0 })} />
+                        <td key={f} className="num stack-cell" data-label={PRICE_LABEL[f]}>
+                          <NumberInput
+                            size="sm"
+                            width={120}
+                            unit="$"
+                            step={0.05}
+                            value={p[f]}
+                            disabled={readOnly}
+                            ariaLabel={`${f.replace('_', ' ')} price for ${p.model || 'new model'}`}
+                            onChange={(v) => setPrice(p._k, { [f]: v ?? 0 })}
+                          />
                         </td>
                       ))}
                       {isAdmin && (
-                        <td>
-                          <Button variant="danger-ghost" size="sm" iconOnly icon={<Trash2 />} aria-label={`Remove price ${p.model || 'new row'}`} onClick={() => setPrices(prices.filter((x) => x._k !== p._k))} />
+                        <td className="stack-action">
+                          <Button
+                            variant="danger-ghost"
+                            size="sm"
+                            iconOnly
+                            icon={<Trash2 />}
+                            aria-label={`Remove price ${p.model || 'new row'}`}
+                            onClick={() => setPrices(prices.filter((x) => x._k !== p._k))}
+                          />
                         </td>
                       )}
                     </tr>
@@ -287,6 +351,15 @@ export function OrgDefaultsPage() {
         </>
       )}
 
+      <ConfirmDialog
+        open={blocker.state === 'blocked'}
+        onOpenChange={(o) => !o && blocker.state === 'blocked' && blocker.reset()}
+        title={`Discard unsaved changes to org defaults v${(data?.version ?? 0) + 1}?`}
+        description="You are leaving this page. Your edits have not been published."
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        onConfirm={() => blocker.state === 'blocked' && blocker.proceed()}
+      />
       <ConfirmDialog
         open={confirm}
         onOpenChange={setConfirm}
