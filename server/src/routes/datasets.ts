@@ -131,13 +131,13 @@ function uploadWarnings(s: StagedUpload, mapping: Record<string, string | null>,
       kind: 'unpriced_model' as const,
       value: model,
       count,
-      message: `${count.toLocaleString('en-US')} row${count === 1 ? '' : 's'} use model ${model}, which has no token price. Token cost will count as $0 until you add one.`,
+      message: `${count.toLocaleString('en-US')} row${count === 1 ? '' : 's'} ${count === 1 ? 'uses' : 'use'} model ${model}, which has no token price. Token cost will count as $0 until you add one.`,
     })),
     ...[...categories].map(([category, count]) => ({
       kind: 'missing_baseline' as const,
       value: category,
       count,
-      message: `${count.toLocaleString('en-US')} row${count === 1 ? '' : 's'} in "${category}" have no human baseline and the model has none for this category, so they will earn no value until you add one.`,
+      message: `${count.toLocaleString('en-US')} row${count === 1 ? '' : 's'} in "${category}" ${count === 1 ? 'has' : 'have'} no human baseline and the model has none for this category, so they will earn no value until you add one.`,
     })),
   ];
 }

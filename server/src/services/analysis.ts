@@ -257,6 +257,8 @@ export async function analyzeWorkspace(
   };
 
   if (!version) {
+    // No model to value anything with, but the activity itself is still worth showing.
+    const raw = await loadInputs(db, ws.id, opts.period.from, opts.period.to);
     const result: WorkspaceAnalysis = {
       ...base,
       status: 'no_model',
@@ -266,7 +268,7 @@ export async function analyzeWorkspace(
       analysis: null,
       previous_totals: null,
       trend: null,
-      data: { ...data, period_agent_runs: 0, period_direct_tasks: 0 },
+      data: { ...data, period_agent_runs: raw.runs.length, period_direct_tasks: raw.direct.length },
       computed_ms: 0,
     };
     cacheSet(key, result);
