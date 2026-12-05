@@ -1,0 +1,34 @@
+# docker compose up --build  ->  http://localhost:3000
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ledger
+      POSTGRES_PASSWORD: ledger
+      POSTGRES_DB: ledger
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledger -d ledger"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://ledger:ledger@db:5432/ledger
+      # dev = persona picker on /login; header = trust AUTH_HEADER from an SSO proxy.
+      AUTH_MODE: ${AUTH_MODE:-dev}
+      AUTH_HEADER: ${AUTH_HEADER:-x-forwarded-email}
+      # Set a long random value for anything beyond a local trial.
+      SESSION_SECRET: ${SESSION_SECRET:-local-compose-secret-replace-me-before-sharing}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    ports:
+      - "${PORT:-3000}:3000"
+
+volumes:
+  pgdata:
