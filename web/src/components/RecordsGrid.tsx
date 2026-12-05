@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
 import { api } from '../api/client';
 import { keys, useRecords, type RecordQuery } from '../api/queries';
-import type { FieldInfo, Page, RecordRow } from '../api/types';
+import type { FieldInfo, Page, RecordIssue, RecordRow } from '../api/types';
 import { Checkbox } from '../ui/controls';
 import { Badge, Skeleton } from '../ui/display';
 import { useToast } from '../ui/overlay';
@@ -25,6 +25,37 @@ const WIDTHS: Record<string, number> = {
   review_minutes: 140,
 };
 const SELECT_W = 40;
+
+/** Identity first, then what drives value (outcome, model, baseline, review), then tokens, then references. */
+const ORDER = [
+  'occurred_at',
+  'task_category',
+  'outcome',
+  'model',
+  'human_baseline_minutes',
+  'review_minutes',
+  'tokens_in',
+  'tokens_out',
+  'tokens_cached',
+  'duration_minutes',
+  'task_ref',
+  'actor',
+];
+export function orderFields(fields: FieldInfo[]): FieldInfo[] {
+  const rank = (k: string) => {
+    const i = ORDER.indexOf(k);
+    return i === -1 ? ORDER.length : i;
+  };
+  return [...fields].sort((a, b) => rank(a.key) - rank(b.key));
+}
+
+/** Which cell carries the warning outline for each record issue. */
+const ISSUE_FIELD: Record<RecordIssue, string> = { missing_baseline: 'human_baseline_minutes', unpriced_model: 'model', failed: 'outcome' };
+const ISSUE_TEXT: Record<RecordIssue, string> = {
+  missing_baseline: 'No human baseline: this run is excluded from value until it has one (here or as a category baseline in the model).',
+  unpriced_model: 'No token price for this model: its cost counts as $0. Add a price in the ROI model or org defaults.',
+  failed: 'Failed run: counts toward cost but earns no value.',
+};
 
 export function formatCell(f: FieldInfo, v: unknown): string {
   if (v === null || v === undefined || v === '') return '';
@@ -75,12 +106,16 @@ type Records = InfiniteData<Page<RecordRow> & { total: number }>;
 
 export function RecordsGrid({
   datasetId,
-  fields,
+  fields: rawFields,
   editable,
   query,
   onSortChange,
   selected,
   onSelectedChange,
+  allMatching = false,
+  onAllMatchingChange,
+  suggestions,
+  onCounts,
 }: {
   datasetId: string;
   fields: FieldInfo[];
@@ -89,12 +124,27 @@ export function RecordsGrid({
   onSortChange: (sort: string) => void;
   selected: Set<string>;
   onSelectedChange: (s: Set<string>) => void;
+  /** "Select all N matching": every record matching the filters, loaded or not. */
+  allMatching?: boolean;
+  onAllMatchingChange?: (v: boolean) => void;
+  /** Known values offered while editing category and model cells. */
+  suggestions?: Partial<Record<string, string[]>>;
+  onCounts?: (c: { total: number; totalAll: number; loaded: number; loadedIds: string[] }) => void;
 }) {
+  const fields = useMemo(() => orderFields(rawFields), [rawFields]);
+  const selectable = editable;
+  const selectW = selectable ? SELECT_W : 0;
+  const listId = useId();
   const q = useRecords(datasetId, query);
   const qc = useQueryClient();
   const toast = useToast();
   const rows = useMemo(() => q.data?.pages.flatMap((p) => p.items) ?? [], [q.data]);
   const total = q.data?.pages[0]?.total ?? 0;
+  const totalAll = q.data?.pages[0]?.total_all ?? total;
+  useEffect(() => {
+    if (q.data) onCounts?.({ total, totalAll, loaded: rows.length, loadedIds: rows.map((r) => r.id) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q.data, total, totalAll, rows]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState<{ r: number; c: number } | null>(null);
   const [editing, setEditing] = useState<{ r: number; c: number; text: string } | null>(null);
@@ -114,7 +164,20 @@ export function RecordsGrid({
   }, [editing]);
 
   const [sortField, sortDir] = query.sort.split(':') as [string, string];
-  const totalWidth = SELECT_W + fields.reduce((s, f) => s + (WIDTHS[f.key] ?? 140), 0);
+  const [overflowRight, setOverflowRight] = useState(false);
+  const updateFade = useCallback(() => {
+    const el = scrollRef.current;
+    if (el) setOverflowRight(el.scrollWidth - el.clientWidth - el.scrollLeft > 2);
+  }, []);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    updateFade();
+    const ro = new ResizeObserver(updateFade);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [updateFade, rows.length]);
+  const totalWidth = selectW + fields.reduce((s, f) => s + (WIDTHS[f.key] ?? 140), 0);
 
   const patchCache = useCallback(
     (id: string, patch: Partial<RecordRow>) => {
@@ -157,7 +220,7 @@ export function RecordsGrid({
 
   const moveTo = (r: number, c: number) => {
     const nr = Math.max(0, Math.min(rows.length - 1, r));
-    const nc = Math.max(-1, Math.min(fields.length - 1, c));
+    const nc = Math.max(selectable ? -1 : 0, Math.min(fields.length - 1, c));
     setActive({ r: nr, c: nc });
     virtualizer.scrollToIndex(nr, { align: 'auto' });
   };
@@ -171,6 +234,13 @@ export function RecordsGrid({
   };
 
   const toggleRow = (id: string) => {
+    if (!selectable) return;
+    if (allMatching) {
+      // Leaving "all matching" mode: keep every loaded row except the one toggled off.
+      onAllMatchingChange?.(false);
+      onSelectedChange(new Set(rows.map((r) => r.id).filter((x) => x !== id)));
+      return;
+    }
     const next = new Set(selected);
     if (next.has(id)) next.delete(id);
     else next.add(id);
@@ -206,7 +276,7 @@ export function RecordsGrid({
         break;
       case 'Home':
         e.preventDefault();
-        moveTo(e.ctrlKey ? 0 : r, e.ctrlKey ? c : -1);
+        moveTo(e.ctrlKey ? 0 : r, e.ctrlKey ? c : selectable ? -1 : 0);
         break;
       case 'End':
         e.preventDefault();
@@ -265,174 +335,195 @@ export function RecordsGrid({
     }
   };
 
-  const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
+  const allSelected = allMatching || (rows.length > 0 && rows.every((r) => selected.has(r.id)));
   const someSelected = !allSelected && rows.some((r) => selected.has(r.id));
+  const isSelected = (id: string) => allMatching || selected.has(id);
+  const stickyLeft = selectW;
 
   return (
     <div className="stack-sm">
-      <div
-        ref={scrollRef}
-        className="grid"
-        role="grid"
-        aria-label="Records"
-        aria-rowcount={total + 1}
-        aria-colcount={fields.length + 1}
-        aria-multiselectable="true"
-        tabIndex={0}
-        onKeyDown={onGridKey}
-        aria-busy={q.isFetching || undefined}
-      >
-        <div className="grid__header" role="row" aria-rowindex={1} style={{ width: totalWidth }}>
-          <div className="grid__cell grid__cell--head grid__cell--sticky" role="columnheader" style={{ width: SELECT_W }}>
-            <Checkbox
-              ariaLabel={allSelected ? 'Deselect all loaded records' : 'Select all loaded records'}
-              checked={allSelected ? true : someSelected ? 'indeterminate' : false}
-              onChange={(v) => onSelectedChange(v ? new Set(rows.map((r) => r.id)) : new Set())}
-            />
-          </div>
-          {fields.map((f) => {
-            const activeSort = sortField === f.key;
-            return (
-              <div
-                key={f.key}
-                role="columnheader"
-                aria-sort={activeSort ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
-                className={`grid__cell grid__cell--head ${f.type === 'int' || f.type === 'number' ? 'grid__cell--num' : ''}`}
-                style={{ width: WIDTHS[f.key] ?? 140 }}
-              >
-                <button
-                  type="button"
-                  className="sort-btn"
-                  data-active={activeSort}
-                  onClick={() => onSortChange(`${f.key}:${activeSort && sortDir === 'desc' ? 'asc' : 'desc'}`)}
-                >
-                  {f.label}
-                  {f.required && <span aria-label="required">*</span>}
-                  {activeSort ? sortDir === 'asc' ? <ArrowUp aria-hidden /> : <ArrowDown aria-hidden /> : <ArrowUpDown aria-hidden />}
-                </button>
+      <div className="scroll-fade" data-overflow-right={overflowRight}>
+        <div
+          ref={scrollRef}
+          onScroll={updateFade}
+          className="grid"
+          role="grid"
+          aria-label="Records"
+          aria-rowcount={total + 1}
+          aria-colcount={fields.length + (selectable ? 1 : 0)}
+          aria-multiselectable={selectable || undefined}
+          tabIndex={0}
+          onKeyDown={onGridKey}
+          aria-busy={q.isFetching || undefined}
+        >
+          <div className="grid__header" role="row" aria-rowindex={1} style={{ width: totalWidth }}>
+            {selectable && (
+              <div className="grid__cell grid__cell--head grid__cell--sticky" role="columnheader" style={{ width: SELECT_W }}>
+                <Checkbox
+                  ariaLabel={allSelected ? 'Deselect all records' : 'Select all loaded records'}
+                  checked={allSelected ? true : someSelected ? 'indeterminate' : false}
+                  onChange={(v) => {
+                    onAllMatchingChange?.(false);
+                    onSelectedChange(v ? new Set(rows.map((r) => r.id)) : new Set());
+                  }}
+                />
               </div>
-            );
-          })}
-        </div>
-        {q.isLoading ? (
-          <div style={{ padding: 12 }} className="stack-sm">
-            {Array.from({ length: 10 }).map((_, i) => (
-              <Skeleton key={i} height={20} />
-            ))}
-          </div>
-        ) : rows.length === 0 ? (
-          <div className="grid__empty">No records match these filters.</div>
-        ) : (
-          <div style={{ height: virtualizer.getTotalSize(), position: 'relative', width: totalWidth }}>
-            {items.map((vi) => {
-              const row = rows[vi.index]!;
-              const isSel = selected.has(row.id);
+            )}
+            {fields.map((f, ci) => {
+              const activeSort = sortField === f.key;
               return (
                 <div
-                  key={row.id}
-                  role="row"
-                  aria-rowindex={vi.index + 2}
-                  aria-selected={isSel}
-                  className="grid__row"
-                  data-selected={isSel}
-                  data-testid="record-row"
-                  style={{ top: vi.start, height: vi.size, width: totalWidth }}
+                  key={f.key}
+                  role="columnheader"
+                  aria-sort={activeSort ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className={`grid__cell grid__cell--head ${f.type === 'int' || f.type === 'number' ? 'grid__cell--num' : ''} ${ci === 0 ? 'grid__cell--id' : ''}`}
+                  style={{ width: WIDTHS[f.key] ?? 140, left: ci === 0 ? stickyLeft : undefined }}
                 >
-                  <div
-                    className="grid__cell grid__cell--sticky"
-                    role="gridcell"
-                    style={{ width: SELECT_W }}
-                    data-active={active?.r === vi.index && active.c === -1}
-                  >
-                    <Checkbox ariaLabel={`Select record ${row.task_ref ?? row.id.slice(0, 8)}`} checked={isSel} onChange={() => toggleRow(row.id)} />
-                  </div>
-                  {fields.map((f, ci) => {
-                    const isActive = active?.r === vi.index && active.c === ci;
-                    const isEditing = editing?.r === vi.index && editing.c === ci;
-                    const value = (row as unknown as Record<string, unknown>)[f.key];
-                    const err = cellError?.id === row.id && cellError.field === f.key;
-                    const numeric = f.type === 'int' || f.type === 'number';
-                    if (isEditing) {
-                      return (
-                        <div key={f.key} role="gridcell" className="grid__cell grid__cell--editing" style={{ width: WIDTHS[f.key] ?? 140 }}>
-                          {f.type === 'outcome' ? (
-                            <select
-                              ref={editorRef}
-                              className="grid__editor"
-                              aria-label={f.label}
-                              value={editing.text}
-                              onChange={(e) => setEditing({ ...editing, text: e.target.value })}
-                              onKeyDown={onEditorKey}
-                              onBlur={() => {
-                                if (skipBlur.current) {
-                                  skipBlur.current = false;
-                                  return;
-                                }
-                                void commit(editing.r, editing.c, editing.text).then((ok) => ok && setEditing(null));
-                              }}
-                            >
-                              <option value="success">success</option>
-                              <option value="partial">partial</option>
-                              <option value="failed">failed</option>
-                            </select>
-                          ) : (
-                            <input
-                              ref={editorRef}
-                              className={`grid__editor ${numeric ? 'grid__editor--num' : ''}`}
-                              aria-label={f.label}
-                              value={editing.text}
-                              onChange={(e) => setEditing({ ...editing, text: e.target.value })}
-                              onKeyDown={onEditorKey}
-                              onBlur={() => {
-                                if (skipBlur.current) {
-                                  skipBlur.current = false;
-                                  return;
-                                }
-                                void commit(editing.r, editing.c, editing.text).then((ok) => ok && setEditing(null));
-                              }}
-                            />
-                          )}
-                        </div>
-                      );
-                    }
-                    const text = formatCell(f, value);
-                    return (
-                      <div
-                        key={f.key}
-                        role="gridcell"
-                        className={`grid__cell ${numeric ? 'grid__cell--num' : ''}`}
-                        style={{ width: WIDTHS[f.key] ?? 140 }}
-                        data-active={isActive}
-                        data-error={err || undefined}
-                        data-field={f.key}
-                        title={err ? cellError!.message : undefined}
-                        onClick={() => setActive({ r: vi.index, c: ci })}
-                        onDoubleClick={() => startEdit(vi.index, ci)}
-                      >
-                        {f.type === 'outcome' && text ? (
-                          <Badge tone={text === 'success' ? 'positive' : text === 'failed' ? 'negative' : 'warning'}>{text}</Badge>
-                        ) : text ? (
-                          <span>{text}</span>
-                        ) : (
-                          <span className="grid__null">—</span>
-                        )}
-                      </div>
-                    );
-                  })}
+                  <button type="button" className="sort-btn" data-active={activeSort} onClick={() => onSortChange(`${f.key}:${activeSort && sortDir === 'desc' ? 'asc' : 'desc'}`)}>
+                    {f.label}
+                    {f.required && <span aria-label="required">*</span>}
+                    {activeSort ? sortDir === 'asc' ? <ArrowUp aria-hidden /> : <ArrowDown aria-hidden /> : <ArrowUpDown aria-hidden />}
+                  </button>
                 </div>
               );
             })}
           </div>
-        )}
+          {q.isLoading ? (
+            <div style={{ padding: 12 }} className="stack-sm">
+              {Array.from({ length: 10 }).map((_, i) => (
+                <Skeleton key={i} height={20} />
+              ))}
+            </div>
+          ) : rows.length === 0 ? (
+            <div className="grid__empty">No records match these filters.</div>
+          ) : (
+            <div style={{ height: virtualizer.getTotalSize(), position: 'relative', width: totalWidth }}>
+              {items.map((vi) => {
+                const row = rows[vi.index]!;
+                const isSel = isSelected(row.id);
+                const warnings = new Map((row.issues ?? []).filter((i) => i !== 'failed').map((i) => [ISSUE_FIELD[i], ISSUE_TEXT[i]]));
+                return (
+                  <div
+                    key={row.id}
+                    role="row"
+                    aria-rowindex={vi.index + 2}
+                    aria-selected={selectable ? isSel : undefined}
+                    className="grid__row"
+                    data-selected={isSel}
+                    data-testid="record-row"
+                    style={{ top: vi.start, height: vi.size, width: totalWidth }}
+                  >
+                    {selectable && (
+                      <div className="grid__cell grid__cell--sticky" role="gridcell" style={{ width: SELECT_W }} data-active={active?.r === vi.index && active.c === -1}>
+                        <Checkbox ariaLabel={`Select record ${row.task_ref ?? row.id.slice(0, 8)}`} checked={isSel} onChange={() => toggleRow(row.id)} />
+                      </div>
+                    )}
+                    {fields.map((f, ci) => {
+                      const isActive = active?.r === vi.index && active.c === ci;
+                      const isEditing = editing?.r === vi.index && editing.c === ci;
+                      const value = (row as unknown as Record<string, unknown>)[f.key];
+                      const err = cellError?.id === row.id && cellError.field === f.key;
+                      const numeric = f.type === 'int' || f.type === 'number';
+                      const idCls = ci === 0 ? 'grid__cell--id' : '';
+                      const idStyle = ci === 0 ? { left: stickyLeft } : undefined;
+                      if (isEditing) {
+                        const list = suggestions?.[f.key];
+                        return (
+                          <div key={f.key} role="gridcell" className={`grid__cell grid__cell--editing ${idCls}`} style={{ width: WIDTHS[f.key] ?? 140, ...idStyle }}>
+                            {f.type === 'outcome' ? (
+                              <select
+                                ref={editorRef}
+                                className="grid__editor"
+                                aria-label={f.label}
+                                value={editing.text}
+                                onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+                                onKeyDown={onEditorKey}
+                                onBlur={() => {
+                                  if (skipBlur.current) {
+                                    skipBlur.current = false;
+                                    return;
+                                  }
+                                  void commit(editing.r, editing.c, editing.text).then((ok) => ok && setEditing(null));
+                                }}
+                              >
+                                <option value="success">success</option>
+                                <option value="partial">partial</option>
+                                <option value="failed">failed</option>
+                              </select>
+                            ) : (
+                              <input
+                                ref={editorRef}
+                                className={`grid__editor ${numeric ? 'grid__editor--num' : ''}`}
+                                aria-label={f.label}
+                                list={list?.length ? `${listId}-${f.key}` : undefined}
+                                role={list?.length ? 'combobox' : undefined}
+                                autoComplete="off"
+                                value={editing.text}
+                                onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+                                onKeyDown={onEditorKey}
+                                onBlur={() => {
+                                  if (skipBlur.current) {
+                                    skipBlur.current = false;
+                                    return;
+                                  }
+                                  void commit(editing.r, editing.c, editing.text).then((ok) => ok && setEditing(null));
+                                }}
+                              />
+                            )}
+                          </div>
+                        );
+                      }
+                      const text = formatCell(f, value);
+                      const warning = warnings.get(f.key);
+                      return (
+                        <div
+                          key={f.key}
+                          role="gridcell"
+                          className={`grid__cell ${numeric ? 'grid__cell--num' : ''} ${idCls}`}
+                          style={{ width: WIDTHS[f.key] ?? 140, ...idStyle }}
+                          data-active={isActive}
+                          data-error={err || undefined}
+                          data-warning={warning ? true : undefined}
+                          data-field={f.key}
+                          title={err ? cellError!.message : warning}
+                          aria-description={warning}
+                          onClick={() => setActive({ r: vi.index, c: ci })}
+                          onDoubleClick={() => startEdit(vi.index, ci)}
+                        >
+                          {f.type === 'outcome' && text ? (
+                            <Badge tone={text === 'success' ? 'positive' : text === 'failed' ? 'negative' : 'warning'}>{text}</Badge>
+                          ) : text ? (
+                            <span>{text}</span>
+                          ) : (
+                            <span className="grid__null">—</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
+      {suggestions &&
+        Object.entries(suggestions).map(([k, vals]) => (
+          <datalist key={k} id={`${listId}-${k}`}>
+            {(vals ?? []).map((v) => (
+              <option key={v} value={v} />
+            ))}
+          </datalist>
+        ))}
       <div className="grid-status">
         <span aria-live="polite">
-          {count(rows.length)} of {count(total)} records loaded{selected.size ? ` · ${count(selected.size)} selected` : ''}
+          {rows.length < total ? `${count(rows.length)} of ${count(total)} loaded` : `${count(total)} loaded`}
           {q.isFetchingNextPage ? ' · loading more…' : ''}
         </span>
         {editable && (
           <span>
-            <span className="kbd">↑↓←→</span> move · <span className="kbd">Enter</span> edit · <span className="kbd">Esc</span> cancel · <span className="kbd">Space</span> select
+            <span className="kbd">↑↓←→</span> move · <span className="kbd">Enter</span> edit · <span className="kbd">Esc</span> cancel · <span className="kbd">Space</span> select ·
+            outlined cells need attention
           </span>
         )}
       </div>

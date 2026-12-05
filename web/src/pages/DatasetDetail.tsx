@@ -1,19 +1,23 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Archive, CalendarDays, Database, Download, FileUp, Plus, Trash2, User as UserIcon } from 'lucide-react';
-import { api, type ApiError } from '../api/client';
+import { AlertTriangle, Archive, CalendarDays, Database, Download, FileUp, PencilLine, Plus, Trash2, User as UserIcon, X } from 'lucide-react';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import { api, postDownload, qs, type ApiError } from '../api/client';
 import { keys, useDataset, type RecordQuery } from '../api/queries';
 import type { CommitResult, DatasetDetail, RecordRow, UploadPreview } from '../api/types';
 import { PageHeader, MetaItem } from '../components/PageHeader';
 import { RecordsGrid, parseCell } from '../components/RecordsGrid';
 import { useCurrentWorkspace } from '../components/WorkspaceLayout';
-import { Button, Field, Input, Select, SearchInput, Tabs, TabsContent, TabsList, Textarea } from '../ui/controls';
+import { Button, Field, Input, NumberInput, Select, SearchInput, Tabs, TabsContent, TabsList, Textarea } from '../ui/controls';
+import { Combobox } from '../ui/combobox';
+import { useDebounced } from '../lib/useDebounced';
 import { Badge, Banner, EmptyState, ErrorState, NoPermission, Skeleton, Stepper, TableSkeleton } from '../ui/display';
 import { ConfirmDialog, Dialog, useToast } from '../ui/overlay';
 import { count, fmtDate, fmtShortDate, KIND_LABEL, plural, relativeTime } from '../lib/format';
 
 const NONE = '__none__';
+const OUTCOMES = ['success', 'partial', 'failed'];
 const ALL = '__all__';
 
 function useInvalidateDataset(id: string, slug: string) {
@@ -31,7 +35,8 @@ function useInvalidateDataset(id: string, slug: string) {
 
 // ------------------------------------------------------------------ Records
 function AddRecordDialog({ open, onOpenChange, dataset }: { open: boolean; onOpenChange: (v: boolean) => void; dataset: DatasetDetail }) {
-  const blank = () => Object.fromEntries(dataset.fields.map((f) => [f.key, f.type === 'outcome' ? 'success' : f.type === 'datetime' ? new Date().toISOString().slice(0, 16).replace('T', ' ') : '']));
+  const blank = () =>
+    Object.fromEntries(dataset.fields.map((f) => [f.key, f.type === 'outcome' ? 'success' : f.type === 'datetime' ? new Date().toISOString().slice(0, 16).replace('T', ' ') : '']));
   const [values, setValues] = useState<Record<string, string>>(blank);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const toast = useToast();
@@ -94,11 +99,17 @@ function AddRecordDialog({ open, onOpenChange, dataset }: { open: boolean; onOpe
             hint={f.type === 'datetime' ? 'YYYY-MM-DD HH:MM' : undefined}
           >
             {f.type === 'outcome' ? (
-              <Select
+              <Select id={`rec-${f.key}`} value={values[f.key]} onChange={(v) => setValues({ ...values, [f.key]: v })} options={OUTCOMES.map((o) => ({ value: o, label: o }))} />
+            ) : f.key === 'task_category' || f.key === 'model' ? (
+              <Combobox
                 id={`rec-${f.key}`}
-                value={values[f.key]}
-                onChange={(v) => setValues({ ...values, [f.key]: v })}
-                options={['success', 'partial', 'failed'].map((o) => ({ value: o, label: o }))}
+                freeText
+                value={values[f.key] ?? ''}
+                invalid={!!errors[f.key]}
+                onChange={(v) => setValues((cur) => ({ ...cur, [f.key]: v }))}
+                options={(f.key === 'model' ? dataset.facets.model : dataset.facets.task_category).map((o) => ({ value: o.value, label: o.value, meta: count(o.count) }))}
+                placeholder={f.key === 'model' ? 'Pick or type a model id' : 'Pick or type a category'}
+                inputClassName={f.key === 'model' ? 'mono' : undefined}
               />
             ) : (
               <Input
@@ -117,41 +128,156 @@ function AddRecordDialog({ open, onOpenChange, dataset }: { open: boolean; onOpe
   );
 }
 
+const FILTER_KEYS = ['category', 'outcome', 'model', 'q', 'issue', 'from', 'to'] as const;
+const ISSUE_OPTIONS = [
+  { value: ALL, label: 'All rows' },
+  { value: 'any', label: 'Any issue' },
+  { value: 'missing_baseline', label: 'Missing baseline' },
+  { value: 'unpriced_model', label: 'Unpriced model' },
+  { value: 'failed', label: 'Failed runs' },
+];
+const ISSUE_LABEL: Record<string, string> = Object.fromEntries(ISSUE_OPTIONS.map((o) => [o.value, o.label.toLowerCase()]));
+
+/** Record filters as URL params, so drill-down links and reloads land on the same rows. */
+export function recordFiltersFrom(sp: URLSearchParams): RecordQuery {
+  const get = (k: string) => sp.get(k) || undefined;
+  return {
+    sort: get('sort') ?? 'occurred_at:desc',
+    category: get('category'),
+    outcome: get('outcome'),
+    model: get('model'),
+    q: get('q'),
+    issue: get('issue'),
+    from: get('from'),
+    to: get('to'),
+  };
+}
+
+type BulkField = 'task_category' | 'outcome' | 'human_baseline_minutes';
+
+function BulkEditDialog({
+  open,
+  onOpenChange,
+  field,
+  dataset,
+  countLabel,
+  onApply,
+  loading,
+  error,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  field: BulkField;
+  dataset: DatasetDetail;
+  countLabel: string;
+  onApply: (value: string | number | null) => void;
+  loading: boolean;
+  error: unknown;
+}) {
+  const [text, setText] = useState('');
+  const [outcome, setOutcome] = useState('success');
+  const [minutes, setMinutes] = useState<number | null>(null);
+  useEffect(() => {
+    if (open) {
+      setText('');
+      setOutcome('success');
+      setMinutes(null);
+    }
+  }, [open]);
+  const label = { task_category: 'category', outcome: 'outcome', human_baseline_minutes: 'human baseline' }[field];
+  const value = field === 'task_category' ? text.trim() : field === 'outcome' ? outcome : minutes;
+  const valid = field === 'task_category' ? !!text.trim() : true;
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={`Set ${label} on ${countLabel}`}
+      description={
+        field === 'human_baseline_minutes'
+          ? 'Leave empty to clear the per-record baseline so the category baseline applies.'
+          : 'Every selected record gets the same value. The change is recorded in the activity log.'
+      }
+      footer={
+        <>
+          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="primary" disabled={!valid} loading={loading} onClick={() => onApply(value)}>
+            Set {label}
+          </Button>
+        </>
+      }
+    >
+      {!!error && <ErrorState error={error} title="Not updated" />}
+      {field === 'task_category' && (
+        <Field label="Task category" htmlFor="bulk-cat" hint="Pick an existing category or type a new one.">
+          <Combobox
+            id="bulk-cat"
+            freeText
+            value={text}
+            onChange={setText}
+            options={dataset.facets.task_category.map((f) => ({ value: f.value, label: f.value, meta: count(f.count) }))}
+            autoFocus
+          />
+        </Field>
+      )}
+      {field === 'outcome' && (
+        <Field label="Outcome" htmlFor="bulk-outcome">
+          <Select id="bulk-outcome" value={outcome} onChange={setOutcome} options={OUTCOMES.map((o) => ({ value: o, label: o }))} />
+        </Field>
+      )}
+      {field === 'human_baseline_minutes' && (
+        <Field label="Human baseline" htmlFor="bulk-min" hint="Minutes a person would spend on this task without the agent.">
+          <NumberInput id="bulk-min" unit="min" value={minutes} onChange={setMinutes} placeholder="Empty clears it" />
+        </Field>
+      )}
+    </Dialog>
+  );
+}
+
 function RecordsTab({ dataset }: { dataset: DatasetDetail }) {
   const editable = dataset.can_edit && !dataset.archived_at;
-  const [search, setSearch] = useState('');
-  const [debounced, setDebounced] = useState('');
-  const [category, setCategory] = useState(ALL);
-  const [outcome, setOutcome] = useState(ALL);
-  const [model, setModel] = useState(ALL);
-  const [sort, setSort] = useState('occurred_at:desc');
+  const [sp, setSp] = useSearchParams();
+  const urlQuery = useMemo(() => recordFiltersFrom(sp), [sp]);
+  const [search, setSearch] = useState(urlQuery.q ?? '');
+  const debounced = useDebounced(search.trim(), 250);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [allMatching, setAllMatching] = useState(false);
+  const [counts, setCounts] = useState({ total: 0, totalAll: dataset.record_count, loaded: 0, loadedIds: [] as string[] });
   const [confirm, setConfirm] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [bulkField, setBulkField] = useState<BulkField | null>(null);
   const toast = useToast();
   const invalidate = useInvalidateDataset(dataset.id, dataset.workspace.slug);
 
+  const setParam = (patch: Record<string, string | undefined>) => {
+    const next = new URLSearchParams(sp);
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined || v === '' || v === ALL) next.delete(k);
+      else next.set(k, v);
+    }
+    setSp(next, { replace: true });
+  };
   useEffect(() => {
-    const t = setTimeout(() => setDebounced(search.trim()), 250);
-    return () => clearTimeout(t);
-  }, [search]);
+    if ((urlQuery.q ?? '') !== debounced) setParam({ q: debounced || undefined });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debounced]);
+  useEffect(() => setSearch(urlQuery.q ?? ''), [urlQuery.q]);
 
-  const query: RecordQuery = useMemo(
-    () => ({
-      sort,
-      q: debounced || undefined,
-      category: category === ALL ? undefined : category,
-      outcome: outcome === ALL ? undefined : outcome,
-      model: model === ALL ? undefined : model,
-    }),
-    [sort, debounced, category, outcome, model],
-  );
-  useEffect(() => setSelected(new Set()), [query]);
+  const query: RecordQuery = urlQuery;
+  const filterKey = JSON.stringify(query);
+  useEffect(() => {
+    setSelected(new Set());
+    setAllMatching(false);
+  }, [filterKey]);
+
+  const filterParams = Object.fromEntries(FILTER_KEYS.map((k) => [k, query[k]]).filter(([, v]) => v)) as Record<string, string>;
+  const selection = allMatching ? { filter: filterParams } : { ids: [...selected] };
+  const selCount = allMatching ? counts.total : selected.size;
+  const selLabel = plural(selCount, 'record');
 
   const restore = useMutation({
     mutationFn: (rows: RecordRow[]) =>
       api.post<{ items: RecordRow[] }>(`/datasets/${dataset.id}/records`, {
-        records: rows.map(({ id: _id, dataset_id: _d, ...rest }) => rest),
+        records: rows.map(({ id: _id, dataset_id: _d, issues: _i, ...rest }) => rest),
       }),
     onSuccess: async (r) => {
       await invalidate();
@@ -160,20 +286,48 @@ function RecordsTab({ dataset }: { dataset: DatasetDetail }) {
     onError: (e) => toast.error('Could not restore records', (e as Error).message),
   });
   const del = useMutation({
-    mutationFn: () => api.post<{ deleted_count: number; deleted: RecordRow[] }>(`/datasets/${dataset.id}/records/bulk-delete`, { ids: [...selected] }),
+    mutationFn: () => api.post<{ deleted_count: number; deleted: RecordRow[] }>(`/datasets/${dataset.id}/records/bulk-delete`, { selection }),
     onSuccess: async (r) => {
       setConfirm(false);
       setSelected(new Set());
+      setAllMatching(false);
       await invalidate();
       toast.success(`Deleted ${plural(r.deleted_count, 'record')}`, { action: { label: 'Undo', onClick: () => restore.mutate(r.deleted) } });
     },
   });
+  const bulk = useMutation({
+    mutationFn: (v: { field: BulkField; value: string | number | null }) =>
+      api.post<{ updated_count: number }>(`/datasets/${dataset.id}/records/bulk-update`, { selection, set: { [v.field]: v.value } }),
+    onSuccess: async (r, v) => {
+      setBulkField(null);
+      await invalidate();
+      const label = { task_category: 'category', outcome: 'outcome', human_baseline_minutes: 'human baseline' }[v.field];
+      toast.success(`Updated ${label} on ${plural(r.updated_count, 'record')}`);
+    },
+  });
+  const exportSelected = async () => {
+    try {
+      if (allMatching) {
+        window.location.href = `/api/v1/datasets/${dataset.id}/export.csv${qs(filterParams)}`;
+        return;
+      }
+      await postDownload(`/datasets/${dataset.id}/export.csv`, { ids: [...selected] }, `${dataset.name}-selected.csv`);
+    } catch (e) {
+      toast.error('Export failed', (e as Error).message);
+    }
+  };
 
   const facetOptions = (list: { value: string; count: number }[], allLabel: string) => [
     { value: ALL, label: allLabel },
     ...list.map((f) => ({ value: f.value, label: f.value, meta: count(f.count) })),
   ];
-  const filtered = category !== ALL || outcome !== ALL || model !== ALL || debounced !== '';
+  const filtered = FILTER_KEYS.some((k) => !!query[k]);
+  const clearAll = () => {
+    setSearch('');
+    setParam(Object.fromEntries(FILTER_KEYS.map((k) => [k, undefined])));
+  };
+  const suggestions = useMemo(() => ({ task_category: dataset.facets.task_category.map((f) => f.value), model: dataset.facets.model.map((f) => f.value) }), [dataset.facets]);
+  const allLoadedSelected = !allMatching && counts.loaded > 0 && selected.size === counts.loaded && counts.loadedIds.every((id) => selected.has(id));
 
   if (dataset.record_count === 0) {
     return (
@@ -202,41 +356,108 @@ function RecordsTab({ dataset }: { dataset: DatasetDetail }) {
   return (
     <div className="stack-md">
       <div className="toolbar" role="group" aria-label="Record filters">
-        <SearchInput label="Search records" placeholder="Search ref, actor, category…" value={search} onChange={setSearch} width={240} />
-        <Select ariaLabel="Task category" value={category} onChange={setCategory} options={facetOptions(dataset.facets.task_category, 'All categories')} width={190} />
+        <SearchInput label="Search records" placeholder="Search ref, actor, category…" value={search} onChange={setSearch} width={220} />
+        <Select
+          ariaLabel="Task category"
+          value={query.category ?? ALL}
+          onChange={(v) => setParam({ category: v })}
+          options={facetOptions(dataset.facets.task_category, 'All categories')}
+          width={180}
+        />
         <Select
           ariaLabel="Outcome"
-          value={outcome}
-          onChange={setOutcome}
+          value={query.outcome ?? ALL}
+          onChange={(v) => setParam({ outcome: v })}
           options={facetOptions(dataset.facets.outcome, 'All outcomes')}
-          width={150}
+          width={140}
         />
         {dataset.kind === 'agent_runs' && (
-          <Select ariaLabel="Model" value={model} onChange={setModel} options={facetOptions(dataset.facets.model, 'All models')} width={180} />
+          <>
+            <Select ariaLabel="Model" value={query.model ?? ALL} onChange={(v) => setParam({ model: v })} options={facetOptions(dataset.facets.model, 'All models')} width={170} />
+            <Select ariaLabel="Issues" value={query.issue ?? ALL} onChange={(v) => setParam({ issue: v })} options={ISSUE_OPTIONS} width={160} />
+          </>
+        )}
+        {(query.from || query.to) && (
+          <span className="filter-chip" data-testid="date-chip">
+            <CalendarDays aria-hidden />
+            {query.from && query.to ? `${fmtShortDate(query.from)} – ${fmtDate(query.to)}` : query.from ? `From ${fmtDate(query.from)}` : `Until ${fmtDate(query.to!)}`}
+            <button type="button" aria-label="Remove date filter" onClick={() => setParam({ from: undefined, to: undefined })}>
+              <X aria-hidden />
+            </button>
+          </span>
         )}
         {filtered && (
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setSearch('');
-              setCategory(ALL);
-              setOutcome(ALL);
-              setModel(ALL);
-            }}
-          >
+          <Button variant="ghost" onClick={clearAll}>
             Clear filters
           </Button>
         )}
         <span className="toolbar__spacer" />
-        {editable && selected.size > 0 && (
-          <Button variant="danger-ghost" icon={<Trash2 />} onClick={() => setConfirm(true)}>
-            Delete {count(selected.size)} selected
-          </Button>
-        )}
         {editable && (
           <Button icon={<Plus />} onClick={() => setAdding(true)}>
             Add record
           </Button>
+        )}
+      </div>
+      <div className="split records-summary" style={{ justifyContent: 'space-between', minHeight: 32 }}>
+        <span aria-live="polite" data-testid="records-count">
+          {filtered ? (
+            <>
+              Showing <strong className="tnum">{count(counts.total)}</strong> of <span className="tnum">{count(counts.totalAll)}</span> records
+              {query.issue && query.issue !== ALL ? ` with ${ISSUE_LABEL[query.issue] ?? 'issues'}` : ''}
+            </>
+          ) : (
+            <>
+              <strong className="tnum">{count(counts.totalAll)}</strong> records
+            </>
+          )}
+        </span>
+        {editable && selCount > 0 && (
+          <div className="bulk-bar" role="toolbar" aria-label="Bulk actions" data-testid="bulk-bar">
+            <span className="bulk-bar__count">{allMatching ? `All ${selLabel} matching selected` : `${count(selCount)} selected`}</span>
+            {allLoadedSelected && counts.total > counts.loaded && (
+              <Button variant="ghost" size="sm" onClick={() => setAllMatching(true)}>
+                Select all {count(counts.total)} matching
+              </Button>
+            )}
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <Button size="sm" icon={<PencilLine />}>
+                  Set…
+                </Button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content className="menu" align="end" sideOffset={4}>
+                  <DropdownMenu.Item className="menu__item" onSelect={() => setBulkField('task_category')}>
+                    Category
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item className="menu__item" onSelect={() => setBulkField('outcome')}>
+                    Outcome
+                  </DropdownMenu.Item>
+                  {dataset.kind === 'agent_runs' && (
+                    <DropdownMenu.Item className="menu__item" onSelect={() => setBulkField('human_baseline_minutes')}>
+                      Human baseline
+                    </DropdownMenu.Item>
+                  )}
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+            <Button size="sm" icon={<Download />} onClick={exportSelected}>
+              Export
+            </Button>
+            <Button size="sm" variant="danger-ghost" icon={<Trash2 />} onClick={() => setConfirm(true)}>
+              Delete
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setSelected(new Set());
+                setAllMatching(false);
+              }}
+            >
+              Clear
+            </Button>
+          </div>
         )}
       </div>
       <RecordsGrid
@@ -244,20 +465,43 @@ function RecordsTab({ dataset }: { dataset: DatasetDetail }) {
         fields={dataset.fields}
         editable={editable}
         query={query}
-        onSortChange={setSort}
+        onSortChange={(v) => setParam({ sort: v === 'occurred_at:desc' ? undefined : v })}
         selected={selected}
         onSelectedChange={setSelected}
+        allMatching={allMatching}
+        onAllMatchingChange={setAllMatching}
+        suggestions={suggestions}
+        onCounts={setCounts}
       />
       {editable && <AddRecordDialog open={adding} onOpenChange={setAdding} dataset={dataset} />}
+      {bulkField && (
+        <BulkEditDialog
+          open
+          onOpenChange={(o) => {
+            if (!o) {
+              setBulkField(null);
+              bulk.reset();
+            }
+          }}
+          field={bulkField}
+          dataset={dataset}
+          countLabel={selLabel}
+          loading={bulk.isPending}
+          error={bulk.error}
+          onApply={(value) => bulk.mutate({ field: bulkField, value })}
+        />
+      )}
       <ConfirmDialog
         open={confirm}
         onOpenChange={setConfirm}
-        title={`Delete ${plural(selected.size, 'record')}?`}
-        description={`The selected ${plural(selected.size, 'record')} will be removed from ${dataset.name} and from every analysis that uses it. You can undo right after.`}
-        confirmLabel={`Delete ${plural(selected.size, 'record')}`}
+        title={`Delete ${selLabel}?`}
+        description={`The selected ${selLabel} will be removed from ${dataset.name} and from every analysis that uses it. You can undo right after.`}
+        confirmLabel={`Delete ${selLabel}`}
         loading={del.isPending}
         onConfirm={() => del.mutate()}
-      />
+      >
+        {del.error && <ErrorState error={del.error} title="Not deleted" />}
+      </ConfirmDialog>
     </div>
   );
 }
@@ -356,7 +600,10 @@ function UploadTab({ dataset, onDone }: { dataset: DatasetDetail; onDone: () => 
             </Button>
           </label>
           <p className="caption subtle">
-            Expected fields for {KIND_LABEL[dataset.kind]?.toLowerCase()}: {dataset.fields.map((f) => f.label + (f.required ? '*' : '')).join(', ')}. * required.
+            Expected fields for {KIND_LABEL[dataset.kind]?.toLowerCase()}: {dataset.fields.map((f) => f.label + (f.required ? '*' : '')).join(', ')}. * required.{' '}
+            <a href={`/api/v1/datasets/${dataset.id}/template.csv`} download>
+              Download a CSV template
+            </a>
           </p>
         </>
       )}
@@ -364,7 +611,8 @@ function UploadTab({ dataset, onDone }: { dataset: DatasetDetail; onDone: () => 
       {step === 1 && preview && (
         <>
           <Banner tone="info" title={`${preview.filename} · ${plural(preview.row_count, 'row')} · ${plural(preview.columns.length, 'column')}`}>
-            We matched columns by name. Check each field, then review the rows before importing. Columns you leave unmapped are kept as extra data on each record.
+            {preview.mapping_source === 'remembered' ? 'We reused the column mapping from the last import into this dataset. ' : 'We matched columns by name. '}
+            Check each field, then review the rows before importing. Columns you leave unmapped are kept as extra data on each record.
           </Banner>
           {validate.error && <ErrorState error={validate.error} title="Mapping not valid" />}
           <div className="table-wrap">
@@ -384,8 +632,7 @@ function UploadTab({ dataset, onDone }: { dataset: DatasetDetail; onDone: () => 
                   return (
                     <tr key={f.key} data-testid={`map-${f.key}`}>
                       <td>
-                        <span className="cell-main">{f.label}</span>{' '}
-                        {f.required ? <Badge tone="outline">Required</Badge> : <span className="subtle">optional</span>}
+                        <span className="cell-main">{f.label}</span> {f.required ? <Badge tone="outline">Required</Badge> : <span className="subtle">optional</span>}
                       </td>
                       <td style={{ width: 280 }}>
                         <Select
@@ -413,11 +660,7 @@ function UploadTab({ dataset, onDone }: { dataset: DatasetDetail; onDone: () => 
               </tbody>
             </table>
           </div>
-          {unmappedColumns.length > 0 && (
-            <p className="caption muted">
-              Kept as extra data: {unmappedColumns.map((c) => c.name).join(', ')}
-            </p>
-          )}
+          {unmappedColumns.length > 0 && <p className="caption muted">Kept as extra data: {unmappedColumns.map((c) => c.name).join(', ')}</p>}
           <div className="split" style={{ justifyContent: 'space-between' }}>
             <Button onClick={reset}>Choose another file</Button>
             <div className="split">
@@ -434,12 +677,38 @@ function UploadTab({ dataset, onDone }: { dataset: DatasetDetail; onDone: () => 
         <>
           {preview.validation.error_count === 0 ? (
             <Banner tone="positive" title={`All ${count(preview.row_count)} rows are valid`}>
-              Ready to import into {dataset.name}.
+              Ready to import into {dataset.name}.{preview.warnings?.length ? ' Check the warnings below: they do not block the import but affect the analysis.' : ''}
             </Banner>
           ) : (
-            <Banner tone="warning" title={`${count(preview.validation.valid_count)} valid · ${count(preview.validation.error_count)} with errors`}>
+            <Banner
+              tone="error"
+              title={`${count(preview.validation.error_count)} ${preview.validation.error_count === 1 ? 'row has' : 'rows have'} errors · ${count(preview.validation.valid_count)} valid`}
+            >
               Rows with errors are skipped on import. Fix them in your file and upload again, or import the valid rows now.
             </Banner>
+          )}
+          {preview.warnings?.length > 0 && (
+            <section className="section" aria-labelledby="upload-warnings">
+              <div className="section__titles">
+                <h2 id="upload-warnings">
+                  Warnings <span className="subtle tnum">{preview.warnings.length}</span>
+                </h2>
+                <p className="section__desc">These rows import fine, but the analysis treats them specially until you fix the model.</p>
+              </div>
+              <ul className="warning-list" data-testid="upload-warnings">
+                {preview.warnings.map((w) => (
+                  <li key={`${w.kind}-${w.value}`}>
+                    <AlertTriangle aria-hidden />
+                    <span style={{ flex: 1 }}>{w.message}</span>
+                    {w.kind === 'unpriced_model' ? (
+                      <Link to={`/w/${dataset.workspace.slug}/model?addPrice=${encodeURIComponent(w.value)}`}>Add price</Link>
+                    ) : (
+                      <Link to={`/w/${dataset.workspace.slug}/model?addBaseline=${encodeURIComponent(w.value)}`}>Add baseline</Link>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
           <section className="section">
             <div className="section__titles">
@@ -487,9 +756,12 @@ function UploadTab({ dataset, onDone }: { dataset: DatasetDetail; onDone: () => 
           {preview.validation.errors.length > 0 && (
             <section className="section">
               <div className="section__titles">
-                <h2>Errors</h2>
+                <h2>
+                  Errors <span className="subtle tnum">{count(preview.validation.error_count)}</span>
+                </h2>
                 <p className="section__desc">
-                  {preview.validation.errors.length < preview.validation.error_count ? `Showing the first ${preview.validation.errors.length}. ` : ''}Each row is listed once per problem field.
+                  {preview.validation.errors.length < preview.validation.error_count ? `Showing the first ${preview.validation.errors.length}. ` : ''}Each row is listed once per
+                  problem field.
                 </p>
               </div>
               <div className="table-wrap" style={{ maxHeight: 280 }}>
@@ -672,7 +944,15 @@ export function DatasetDetailPage() {
   const editable = !!d?.can_edit && !d.archived_at;
   const tabParam = sp.get('tab') ?? 'records';
   const tab = !editable && tabParam !== 'records' ? 'records' : tabParam;
-  const setTab = (t: string) => setSp(t === 'records' ? {} : { tab: t }, { replace: true });
+  const setTab = (t: string) => {
+    const next = new URLSearchParams(sp);
+    if (t === 'records') next.delete('tab');
+    else next.set('tab', t);
+    setSp(next, { replace: true });
+  };
+  const rf = recordFiltersFrom(sp);
+  const exportParams = Object.fromEntries(FILTER_KEYS.map((k) => [k, rf[k]]).filter(([, v]) => v)) as Record<string, string>;
+  const exportFiltered = Object.keys(exportParams).length > 0;
   const crumbs = [
     { label: 'Workspaces', to: '/workspaces' },
     { label: ws.name, to: `/w/${ws.slug}` },
@@ -719,9 +999,18 @@ export function DatasetDetailPage() {
           </span>
         }
         actions={
-          <a className="btn btn--secondary" href={`/api/v1/datasets/${d.id}/export.csv`} download>
+          <a
+            className="btn btn--secondary"
+            href={`/api/v1/datasets/${d.id}/export.csv${qs(tab === 'records' ? exportParams : {})}`}
+            download
+            title={
+              exportFiltered && tab === 'records'
+                ? 'Exports the rows matching the current filters, with every column including extra data'
+                : 'Exports every record with every column, including extra data'
+            }
+          >
             <Download aria-hidden />
-            Export CSV
+            {exportFiltered && tab === 'records' ? 'Export filtered CSV' : 'Export CSV'}
           </a>
         }
         meta={
@@ -749,7 +1038,12 @@ export function DatasetDetailPage() {
           ariaLabel="Dataset sections"
           tabs={[
             { value: 'records', label: 'Records', count: count(d.record_count) },
-            ...(editable ? [{ value: 'upload', label: 'Upload' }, { value: 'settings', label: 'Settings' }] : []),
+            ...(editable
+              ? [
+                  { value: 'upload', label: 'Upload' },
+                  { value: 'settings', label: 'Settings' },
+                ]
+              : []),
           ]}
         />
         <TabsContent value="records" className="tabs__panel">
