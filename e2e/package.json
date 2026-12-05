@@ -1,0 +1,19 @@
+{
+  "name": "@agent-ledger/e2e",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test --project=e2e --trace off",
+    "screenshots": "playwright test --project=screenshots --trace off",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "^22.18.0",
+    "postgres": "^3.4.7"
+  },
+  "dependencies": {
+    "@agent-ledger/engine": "workspace:*"
+  }
+}
