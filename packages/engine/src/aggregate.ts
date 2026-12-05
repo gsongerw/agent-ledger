@@ -1,4 +1,4 @@
-import { monthsInPeriod, isInPeriod } from './period';
+import { addDays, daysInMonth, daysInPeriod, monthsInPeriod, isInPeriod } from './period';
 import { computeDirect, computeRun } from './run';
 import { median } from './stats';
 import type {
@@ -14,6 +14,9 @@ import type {
   RoiParams,
   RunResult,
   Totals,
+  Trend,
+  TrendBucket,
+  TrendGranularity,
   Winner,
 } from './types';
 
@@ -187,6 +190,9 @@ function pickWinner(agent: number | null, direct: number | null): Winner {
   return diff < 0 ? 'agent' : 'direct';
 }
 
+/** Below this many tasks on either side a category comparison is flagged "Low sample". */
+export const COMPARISON_MIN_SAMPLE = 30;
+
 /**
  * Agent vs direct comparison for every task category present in both channels.
  *
@@ -209,6 +215,8 @@ export function compareChannels(runs: RunResult[], direct: DirectResult[]): Comp
     const directCps = directMedianCost !== null && directSuccess > 0 ? directMedianCost / directSuccess : null;
     const agentMinutes = median(agentRuns.map((r) => r.review_minutes + r.rework_minutes));
     const directMinutes = median(directTasks.map((d) => d.duration_minutes));
+    const fromRecord = agentRuns.filter((r) => r.review_source === 'record').length;
+    const withoutBaseline = agentRuns.filter((r) => r.excluded).length;
     rows.push({
       task_category: cat,
       agent_runs: agentRuns.length,
@@ -221,9 +229,14 @@ export function compareChannels(runs: RunResult[], direct: DirectResult[]): Comp
       direct_median_cost_per_task: directMedianCost,
       direct_cost_per_success: directCps,
       direct_median_minutes: directMinutes,
+      agent_review_source: fromRecord === agentRuns.length ? 'record' : fromRecord === 0 ? 'model_default' : 'mixed',
+      agent_runs_without_baseline: withoutBaseline,
       savings_per_success: agentCps !== null && directCps !== null ? directCps - agentCps : null,
+      minutes_saved_per_task: agentMinutes !== null && directMinutes !== null ? directMinutes - agentMinutes : null,
       cost_winner: pickWinner(agentCps, directCps),
       time_winner: pickWinner(agentMinutes, directMinutes),
+      low_sample: agentRuns.length < COMPARISON_MIN_SAMPLE || directTasks.length < COMPARISON_MIN_SAMPLE,
+      no_baseline: withoutBaseline * 2 > agentRuns.length,
     });
   }
   rows.sort((a, b) => b.agent_runs - a.agent_runs || a.task_category.localeCompare(b.task_category));
@@ -231,6 +244,7 @@ export function compareChannels(runs: RunResult[], direct: DirectResult[]): Comp
 }
 
 const fmtCount = (n: number) => n.toLocaleString('en-US');
+const runsUse = (n: number) => `${fmtCount(n)} ${n === 1 ? 'run uses' : 'runs use'}`;
 
 /** Data-quality warnings: unpriced models, fallback prices, runs without a baseline. */
 export function collectWarnings(runs: RunResult[]): DataWarning[] {
@@ -248,7 +262,7 @@ export function collectWarnings(runs: RunResult[]): DataWarning[] {
       code: 'unknown_model',
       subject: model,
       count,
-      message: `${fmtCount(count)} runs use model ${model}, which has no token price. Token cost is counted as $0.`,
+      message: `${runsUse(count)} model ${model}, which has no token price. Token cost is counted as $0.`,
     });
   }
   for (const [model, count] of fallback) {
@@ -256,7 +270,7 @@ export function collectWarnings(runs: RunResult[]): DataWarning[] {
       code: 'fallback_price',
       subject: model,
       count,
-      message: `${fmtCount(count)} runs use model ${model}, priced with the "unknown" fallback price.`,
+      message: `${runsUse(count)} model ${model}, priced with the "unknown" fallback price.`,
     });
   }
   for (const [cat, count] of missing) {
@@ -264,7 +278,10 @@ export function collectWarnings(runs: RunResult[]): DataWarning[] {
       code: 'missing_baseline',
       subject: cat,
       count,
-      message: `${fmtCount(count)} runs in "${cat}" have no human baseline. They count toward cost but not value.`,
+      message:
+        count === 1
+          ? `1 run in "${cat}" has no human baseline. It counts toward cost but not value.`
+          : `${fmtCount(count)} runs in "${cat}" have no human baseline. They count toward cost but not value.`,
     });
   }
   out.sort((a, b) => b.count - a.count);
@@ -332,4 +349,87 @@ export function analyzeResults(results: ComputedResults, params: RoiParams, peri
     warnings: collectWarnings(results.runs),
     excluded_count: totals.excluded_count,
   };
+}
+
+// ---------------------------------------------------------------------- trend
+
+/** Weekly buckets for periods of up to 120 days, monthly beyond that. */
+export function trendGranularity(period: Period): TrendGranularity {
+  return daysInPeriod(period) <= 120 ? 'week' : 'month';
+}
+
+function bucketStart(day: string, g: TrendGranularity): string {
+  if (g === 'month') return `${day.slice(0, 7)}-01`;
+  const dow = new Date(`${day}T00:00:00Z`).getUTCDay();
+  return addDays(day, -((dow + 6) % 7)); // Monday
+}
+
+function bucketEnd(start: string, g: TrendGranularity): string {
+  if (g === 'week') return addDays(start, 6);
+  return `${start.slice(0, 7)}-${String(daysInMonth(start.slice(0, 7))).padStart(2, '0')}`;
+}
+
+function prevBucket(start: string, g: TrendGranularity): string {
+  return g === 'week' ? addDays(start, -7) : bucketStart(addDays(start, -1), 'month');
+}
+
+/**
+ * Trend for the analysis chart. `runs` must be computed over `range`, which should
+ * start before the period (the server passes the previous period) so the chart can
+ * show context: every bucket touching the period, plus at least `contextBuckets`
+ * earlier buckets, and at least `minBuckets` buckets overall when data allows.
+ *
+ * A bucket that runs past the end of the range (the current week or month) is
+ * `partial`; its run-rate projection is `projected`, so a half-finished week never
+ * reads as a collapse.
+ */
+export function trendBuckets(runs: RunResult[], params: RoiParams, period: Period, range: Period, minBuckets = 6, contextBuckets = 2): Trend {
+  const g = trendGranularity(period);
+  const starts: string[] = [];
+  for (let s = bucketStart(period.from, g); s <= period.to; s = addDays(bucketEnd(s, g), 1)) starts.push(s);
+  const prior = Math.max(contextBuckets, minBuckets - starts.length);
+  let first = starts[0]!;
+  for (let i = 0; i < prior; i++) {
+    const p = prevBucket(first, g);
+    if (p < range.from) break;
+    starts.unshift(p);
+    first = p;
+  }
+
+  const accs = new Map<string, Acc>(starts.map((s) => [s, emptyAcc()]));
+  for (const r of runs) {
+    if (r.day < range.from || r.day > range.to) continue;
+    const acc = accs.get(bucketStart(r.day, g));
+    if (acc) add(acc, r);
+  }
+
+  const buckets: TrendBucket[] = starts.map((start) => {
+    const end = bucketEnd(start, g);
+    const from = start < range.from ? range.from : start;
+    const to = end > range.to ? range.to : end;
+    const days = daysInPeriod({ from: start, to: end });
+    const covered = to >= from ? daysInPeriod({ from, to }) : 0;
+    const fraction = to >= from ? monthsInPeriod({ from, to }).reduce((s, m) => s + m.fraction, 0) : 0;
+    const totals = finalize(accs.get(start)!, params, fraction, true);
+    const partial = covered < days;
+    let projected: TrendBucket['projected'] = null;
+    if (partial && covered > 0) {
+      const scale = days / covered;
+      const fullPlatform = params.platform_cost_monthly * monthsInPeriod({ from: start, to: end }).reduce((s, m) => s + m.fraction, 0);
+      const value = totals.value_usd * scale;
+      const cost = (totals.cost_usd - totals.platform_cost_usd) * scale + fullPlatform;
+      projected = { value_usd: value, cost_usd: cost, net_usd: value - cost };
+    }
+    return {
+      ...totals,
+      start,
+      end,
+      covered_days: covered,
+      days,
+      in_period: end >= period.from && start <= period.to,
+      partial,
+      projected,
+    };
+  });
+  return { granularity: g, buckets };
 }

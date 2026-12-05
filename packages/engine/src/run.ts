@@ -85,6 +85,7 @@ export function computeRun(run: AgentRunInput, params: RoiParams): RunResult {
     baseline_source: baselineSource,
     price_status: status,
     review_minutes: reviewMinutes,
+    review_source: run.review_minutes === null || run.review_minutes === undefined ? 'model_default' : 'record',
     rework_minutes: reworkMinutes,
     value_usd: value,
     token_cost_usd: token,

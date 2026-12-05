@@ -119,6 +119,8 @@ export interface RunResult {
   baseline_source: BaselineSource;
   price_status: PriceStatus;
   review_minutes: number;
+  /** Where review minutes came from: the record itself, or the model's default_review_minutes. */
+  review_source: 'record' | 'model_default';
   rework_minutes: number;
   value_usd: number;
   token_cost_usd: number;
@@ -203,6 +205,10 @@ export interface ComparisonRow {
   agent_cost_per_success: number | null;
   /** median of (review + rework) minutes per agent run. */
   agent_median_human_minutes: number | null;
+  /** Where the agent's review minutes came from across its runs. */
+  agent_review_source: 'record' | 'model_default' | 'mixed';
+  /** Agent runs in the category without any human baseline (they earn no value). */
+  agent_runs_without_baseline: number;
   direct_tasks: number;
   direct_success_rate: number | null;
   direct_median_cost_per_task: number | null;
@@ -211,8 +217,37 @@ export interface ComparisonRow {
   direct_median_minutes: number | null;
   /** direct_cost_per_success - agent_cost_per_success (positive = agent cheaper). */
   savings_per_success: number | null;
+  /** direct median minutes - agent median human minutes (positive = agent needs less human time). */
+  minutes_saved_per_task: number | null;
   cost_winner: Winner;
   time_winner: Winner;
+  /** Fewer than COMPARISON_MIN_SAMPLE tasks on either side: treat the saving as indicative only. */
+  low_sample: boolean;
+  /** Most agent runs lack a baseline, so the category's agent value is not measured. */
+  no_baseline: boolean;
+}
+
+export type TrendGranularity = 'week' | 'month';
+
+/** One bucket of the analysis trend (a calendar week starting Monday, or a calendar month). */
+export interface TrendBucket extends Totals {
+  /** First and last day of the calendar bucket. */
+  start: string;
+  end: string;
+  /** Days of the bucket inside the data range (start..range end). */
+  covered_days: number;
+  days: number;
+  /** True when the bucket overlaps the selected period (the rest is context). */
+  in_period: boolean;
+  /** True when the bucket extends past the end of the range (e.g. the current week). */
+  partial: boolean;
+  /** Value, cost and net extrapolated to the whole bucket at the run rate so far (partial buckets only). */
+  projected: { value_usd: number; cost_usd: number; net_usd: number } | null;
+}
+
+export interface Trend {
+  granularity: TrendGranularity;
+  buckets: TrendBucket[];
 }
 
 export interface DirectSummary {
