@@ -27,7 +27,7 @@ import {
   Check,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { useMe } from '../api/queries';
+import { useApprovals, useMe } from '../api/queries';
 import type { Me } from '../api/types';
 import { initials, ROLE_LABEL } from '../lib/format';
 import { Button } from '../ui/controls';
@@ -36,16 +36,45 @@ import { useTheme, type ThemePref } from '../lib/theme';
 
 const LAST_WS_KEY = 'al:last-workspace';
 
-function NavItem({ to, icon, label, nested, end, collapsed }: { to: string; icon: ReactNode; label: string; nested?: boolean; end?: boolean; collapsed?: boolean }) {
+function NavItem({
+  to,
+  icon,
+  label,
+  nested,
+  end,
+  collapsed,
+  count,
+  countLabel,
+}: {
+  to: string;
+  icon: ReactNode;
+  label: string;
+  nested?: boolean;
+  end?: boolean;
+  collapsed?: boolean;
+  count?: number;
+  countLabel?: string;
+}) {
   const link = (
-    <NavLink to={to} end={end} className={({ isActive }) => `nav-link ${nested ? 'nav-link--nested' : ''} ${isActive ? 'active' : ''}`}>
+    <NavLink
+      to={to}
+      end={end}
+      className={({ isActive }) => `nav-link ${nested ? 'nav-link--nested' : ''} ${isActive ? 'active' : ''}`}
+      aria-label={count ? `${label}, ${countLabel ?? count}` : collapsed ? label : undefined}
+    >
       {icon}
       <span>{label}</span>
+      {!!count && (
+        <span className="nav-count" aria-hidden>
+          {count}
+        </span>
+      )}
     </NavLink>
   );
   return collapsed ? (
-    <Tooltip content={label} side="right">
-      {link}
+    // The trigger is a wrapper: Radix's Slot cannot merge NavLink's function className.
+    <Tooltip content={count ? `${label} (${countLabel ?? count})` : label} side="right">
+      <span className="nav-tip">{link}</span>
     </Tooltip>
   ) : (
     link
@@ -87,7 +116,8 @@ function WorkspaceSwitcher({ me, current, onNavigate }: { me: Me; current: Me['m
                 {initials(m.name)}
               </span>
               <span style={{ flex: 1 }}>{m.name}</span>
-              {current?.slug === m.slug ? <Check aria-label="Current" /> : <span className="select-item__meta">{ROLE_LABEL[m.role]}</span>}
+              <span className={`role-chip role-chip--${m.role}`}>{ROLE_LABEL[m.role]}</span>
+              {current?.slug === m.slug ? <Check aria-label="Current" /> : <span style={{ width: 16 }} aria-hidden />}
             </DropdownMenu.Item>
           ))}
           <DropdownMenu.Separator className="menu__sep" />
@@ -107,7 +137,15 @@ function WorkspaceSwitcher({ me, current, onNavigate }: { me: Me; current: Me['m
   );
 }
 
-function UserMenu({ me, collapsed }: { me: Me; collapsed: boolean }) {
+/** "Admin · HR Service Delivery" inside a workspace; otherwise the org-level role and how many workspaces the user belongs to. */
+export function roleSummary(me: Me, current: Me['memberships'][number] | undefined): string {
+  if (current) return `${ROLE_LABEL[current.role]} · ${current.name}`;
+  const n = me.memberships.filter((m) => !m.archived).length;
+  const base = me.user.org_role === 'admin' ? 'Org admin' : 'Member';
+  return `${base} · ${n} ${n === 1 ? 'workspace' : 'workspaces'}`;
+}
+
+function UserMenu({ me, collapsed, current }: { me: Me; collapsed: boolean; current: Me['memberships'][number] | undefined }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { pref, setPref } = useTheme();
@@ -133,13 +171,16 @@ function UserMenu({ me, collapsed }: { me: Me; collapsed: boolean }) {
               <span className="user-chip__name" style={{ display: 'block' }}>
                 {me.user.name}
               </span>
-              <span className="user-chip__role">{me.user.org_role === 'admin' ? 'Org admin' : 'Member'}</span>
+              <span className="user-chip__role">{roleSummary(me, current)}</span>
             </span>
           </button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
           <DropdownMenu.Content className="menu" side="top" align="start" sideOffset={6}>
-            <DropdownMenu.Label className="menu__label">{me.user.email}</DropdownMenu.Label>
+            <DropdownMenu.Label className="menu__label">
+              {me.user.email}
+              {me.user.org_role === 'admin' && <span style={{ display: 'block' }}>Org admin</span>}
+            </DropdownMenu.Label>
             {themes.map((t) => (
               <DropdownMenu.Item key={t.value} className="menu__item" onSelect={() => setPref(t.value)}>
                 {t.icon}
@@ -176,6 +217,9 @@ function Sidebar({ me, collapsed, onToggle, onNavigate, inDrawer }: { me: Me; co
   const current = me.memberships.find((m) => m.slug === slug);
   const isAdmin = me.user.org_role === 'admin';
   const c = collapsed && !inDrawer;
+  const approvals = useApprovals();
+  const pendingHere = current ? (approvals.data?.items ?? []).filter((a) => a.workspace.slug === current.slug) : [];
+  const pendingForMe = pendingHere.filter((a) => a.for_me || a.can_approve).length;
   return (
     <aside className="sidebar" aria-label="Primary">
       <div className="sidebar__head">
@@ -211,7 +255,15 @@ function Sidebar({ me, collapsed, onToggle, onNavigate, inDrawer }: { me: Me; co
             <>
               <NavItem to={`/w/${current.slug}`} end nested icon={<LineChart aria-hidden />} label="Analysis" collapsed={c} />
               <NavItem to={`/w/${current.slug}/datasets`} nested icon={<Database aria-hidden />} label="Datasets" collapsed={c} />
-              <NavItem to={`/w/${current.slug}/model`} nested icon={<SlidersHorizontal aria-hidden />} label="ROI model" collapsed={c} />
+              <NavItem
+                to={`/w/${current.slug}/model`}
+                nested
+                icon={<SlidersHorizontal aria-hidden />}
+                label="ROI model"
+                collapsed={c}
+                count={pendingHere.length}
+                countLabel={`${pendingHere.length} awaiting approval${pendingForMe ? ', you can approve' : ''}`}
+              />
               <NavItem to={`/w/${current.slug}/members`} nested icon={<Users aria-hidden />} label="Members" collapsed={c} />
               <NavItem to={`/w/${current.slug}/activity`} nested icon={<History aria-hidden />} label="Activity" collapsed={c} />
             </>
@@ -233,7 +285,7 @@ function Sidebar({ me, collapsed, onToggle, onNavigate, inDrawer }: { me: Me; co
         )}
       </nav>
       <div className="sidebar__foot">
-        {me.auth_mode === 'dev' && (
+        {me.auth_mode === 'dev' && !me.demo_mode && (
           <Tooltip content="AUTH_MODE=dev: anyone can sign in as any seeded user. Use header mode behind SSO in production." side="right">
             <div className="dev-badge" tabIndex={0}>
               <FlaskConical aria-hidden />
@@ -241,15 +293,31 @@ function Sidebar({ me, collapsed, onToggle, onNavigate, inDrawer }: { me: Me; co
             </div>
           </Tooltip>
         )}
-        <UserMenu me={me} collapsed={c} />
+        <UserMenu me={me} collapsed={c} current={current} />
       </div>
     </aside>
   );
 }
 
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches);
+  useEffect(() => {
+    const mql = window.matchMedia(query);
+    const on = () => setMatches(mql.matches);
+    on();
+    mql.addEventListener('change', on);
+    return () => mql.removeEventListener('change', on);
+  }, [query]);
+  return matches;
+}
+
 export function AppShell() {
   const { data: me } = useMe();
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('al:sidebar') === 'collapsed');
+  const [pref, setPref] = useState(() => localStorage.getItem('al:sidebar') === 'collapsed');
+  // Below 1280px the sidebar collapses to icons so wide tables keep their columns; the toggle still works for this visit.
+  const narrow = useMediaQuery('(max-width: 1279px)');
+  const [narrowExpanded, setNarrowExpanded] = useState(false);
+  const collapsed = narrow ? !narrowExpanded : pref;
   const [drawer, setDrawer] = useState(false);
   const location = useLocation();
   useEffect(() => setDrawer(false), [location.pathname]);
@@ -260,7 +328,11 @@ export function AppShell() {
         me={me}
         collapsed={collapsed}
         onToggle={() => {
-          setCollapsed((v) => {
+          if (narrow) {
+            setNarrowExpanded((v) => !v);
+            return;
+          }
+          setPref((v) => {
             localStorage.setItem('al:sidebar', v ? 'expanded' : 'collapsed');
             return !v;
           });
@@ -286,6 +358,14 @@ export function AppShell() {
           </span>
           <span className="brand-name">Agent Ledger</span>
         </div>
+        {me.demo_mode && (
+          <div className="demo-banner" role="status">
+            <FlaskConical aria-hidden />
+            <span>
+              <strong>Demo sign-in enabled.</strong> Anyone who can reach this server can sign in as any seeded user. Switch to header auth behind SSO before sharing real data.
+            </span>
+          </div>
+        )}
         <main id="main">
           <Outlet />
         </main>

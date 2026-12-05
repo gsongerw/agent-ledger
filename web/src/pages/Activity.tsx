@@ -1,13 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Download } from 'lucide-react';
 import { diffObjects, type Change } from '@agent-ledger/engine';
-import { type ApiError } from '../api/client';
+import { qs, type ApiError } from '../api/client';
 import { useAudit, useMe, useMembers, useUsers, useWorkspaces, type AuditFilters } from '../api/queries';
 import type { AuditEvent } from '../api/types';
 import { PageHeader } from '../components/PageHeader';
 import { useCurrentWorkspace } from '../components/WorkspaceLayout';
-import { Button, Input, Select } from '../ui/controls';
+import { Button, Input, SearchInput, Select } from '../ui/controls';
+import { useDebounced } from '../lib/useDebounced';
 import { Badge, DiffView, EmptyState, ErrorState, NoPermission, Skeleton } from '../ui/display';
 import { fmtTime, plural } from '../lib/format';
 
@@ -27,8 +28,14 @@ const ENTITY_LABEL: Record<string, string> = {
 };
 const WS_ENTITIES = ['dataset', 'record', 'model_version', 'scenario', 'membership', 'workspace'];
 const ORG_ENTITIES = [...WS_ENTITIES, 'org_defaults', 'user', 'organization'];
+const FEED_ENTITIES = ['model_version', 'dataset'];
 
-const dayFmt = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+const dayFmt = new Intl.DateTimeFormat('en-US', {
+  weekday: 'long',
+  month: 'long',
+  day: 'numeric',
+  year: 'numeric',
+});
 
 /** Arrays of records become a short count so a bulk delete does not flood the diff. */
 function compact(v: unknown): unknown {
@@ -68,8 +75,11 @@ function EventItem({ e, showWorkspace }: { e: AuditEvent; showWorkspace: boolean
       {open && (
         <div className="event__detail" id={id}>
           <p className="caption subtle" style={{ marginBottom: 8 }}>
-            {new Date(e.at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'medium' })} · {e.actor ? `${e.actor.name} <${e.actor.email}>` : 'System'} · {ENTITY_LABEL[e.entity_type] ?? e.entity_type}{' '}
-            <span className="mono">{e.entity_id.slice(0, 8)}</span>
+            {new Date(e.at).toLocaleString('en-US', {
+              dateStyle: 'medium',
+              timeStyle: 'medium',
+            })}{' '}
+            · {e.actor ? `${e.actor.name} <${e.actor.email}>` : 'System'} · {ENTITY_LABEL[e.entity_type] ?? e.entity_type} <span className="mono">{e.entity_id.slice(0, 8)}</span>
           </p>
           {e.diff ? <DiffView changes={changes} /> : <p className="muted">No field changes recorded for this event.</p>}
         </div>
@@ -78,16 +88,30 @@ function EventItem({ e, showWorkspace }: { e: AuditEvent; showWorkspace: boolean
   );
 }
 
-function Timeline({ filters, showWorkspace, actors, entities, onFilters, emptyHint }: {
+function Timeline({
+  filters,
+  showWorkspace,
+  actors,
+  entities,
+  onFilters,
+  emptyHint,
+  leading,
+}: {
   filters: AuditFilters;
   showWorkspace: boolean;
   actors: { value: string; label: string }[];
   entities: string[];
   onFilters: (f: AuditFilters) => void;
   emptyHint: string;
+  /** Extra controls placed at the start of the filter row (the workspace picker on the audit log). */
+  leading?: ReactNode;
 }) {
-  const q = useAudit(filters);
-  const items = useMemo(() => q.data?.pages.flatMap((p) => p.items) ?? [], [q.data]);
+  const [search, setSearch] = useState(filters.q ?? '');
+  const q = useDebounced(search.trim(), 250);
+  const effective = useMemo(() => ({ ...filters, q: q || undefined }), [filters, q]);
+  const query = useAudit(effective);
+  const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
+  const scope = query.data?.pages[0]?.scope;
   const groups = useMemo(() => {
     const out: { day: string; items: AuditEvent[] }[] = [];
     for (const e of items) {
@@ -98,47 +122,86 @@ function Timeline({ filters, showWorkspace, actors, entities, onFilters, emptyHi
     }
     return out;
   }, [items]);
-  const filtered = !!(filters.actor || filters.entityType || filters.from || filters.to);
-  const status = (q.error as ApiError | null)?.status;
+  const filtered = !!(filters.actor || filters.entityType || filters.from || filters.to || q);
+  const status = (query.error as ApiError | null)?.status;
+  const exportHref = `/api/v1/audit/export.csv${qs({ ...effective })}`;
 
   if (status === 403) {
     return (
-      <NoPermission title="Only admins can view activity">
-        The activity log shows who changed what, including model approvals and member changes. Ask a workspace admin if you need an event looked up.
+      <NoPermission title="Only admins can view this log">
+        The audit log shows who changed what, including member and org-default changes. Ask an admin if you need an event looked up.
       </NoPermission>
     );
   }
 
   return (
     <div className="stack-md">
-      <div className="toolbar" role="group" aria-label="Activity filters">
-        <Select ariaLabel="Actor" value={filters.actor ?? ALL} onChange={(v) => onFilters({ ...filters, actor: v === ALL ? undefined : v })} options={[{ value: ALL, label: 'Everyone' }, ...actors]} width={180} />
+      <div className="toolbar toolbar--filters" role="group" aria-label="Activity filters">
+        {leading}
+        <SearchInput label="Search activity" placeholder="Search summaries" value={search} onChange={setSearch} width={200} />
+        <Select
+          ariaLabel="Actor"
+          value={filters.actor ?? ALL}
+          onChange={(v) => onFilters({ ...filters, actor: v === ALL ? undefined : v })}
+          options={[{ value: ALL, label: 'Everyone' }, ...actors]}
+          width={160}
+        />
         <Select
           ariaLabel="Entity type"
           value={filters.entityType ?? ALL}
           onChange={(v) => onFilters({ ...filters, entityType: v === ALL ? undefined : v })}
           options={[{ value: ALL, label: 'All changes' }, ...entities.map((t) => ({ value: t, label: ENTITY_LABEL[t] ?? t }))]}
-          width={170}
+          width={160}
         />
-        <span className="split" style={{ gap: 6 }}>
-          <Input type="date" aria-label="From date" value={filters.from ?? ''} max={filters.to} onChange={(e) => onFilters({ ...filters, from: e.target.value || undefined })} style={{ width: 150 }} />
+        <span className="split date-range" style={{ gap: 6 }}>
+          <Input
+            type="date"
+            aria-label="From date"
+            value={filters.from ?? ''}
+            max={filters.to}
+            onChange={(e) => onFilters({ ...filters, from: e.target.value || undefined })}
+            style={{ width: 140 }}
+          />
           <span className="subtle">to</span>
-          <Input type="date" aria-label="To date" value={filters.to ?? ''} min={filters.from} onChange={(e) => onFilters({ ...filters, to: e.target.value || undefined })} style={{ width: 150 }} />
+          <Input
+            type="date"
+            aria-label="To date"
+            value={filters.to ?? ''}
+            min={filters.from}
+            onChange={(e) => onFilters({ ...filters, to: e.target.value || undefined })}
+            style={{ width: 140 }}
+          />
         </span>
         {filtered && (
-          <Button variant="ghost" onClick={() => onFilters({ workspaceId: filters.workspaceId })}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setSearch('');
+              onFilters({ workspaceId: filters.workspaceId });
+            }}
+          >
             Clear filters
           </Button>
         )}
+        <span className="toolbar__spacer" />
+        <a className="btn btn--secondary" href={exportHref} download aria-label={filtered ? 'Export filtered events as CSV' : 'Export events as CSV'}>
+          <Download aria-hidden />
+          Export CSV
+        </a>
       </div>
-      {q.error && <ErrorState error={q.error} onRetry={() => q.refetch()} />}
-      {q.isLoading ? (
+      {scope === 'feed' && (
+        <p className="caption subtle" data-testid="feed-note">
+          You are seeing model-version and dataset events. Member and settings changes are visible to workspace admins.
+        </p>
+      )}
+      {query.error && <ErrorState error={query.error} onRetry={() => query.refetch()} />}
+      {query.isLoading ? (
         <div className="stack-sm" aria-busy="true" aria-label="Loading activity">
           {Array.from({ length: 8 }).map((_, i) => (
             <Skeleton key={i} height={32} />
           ))}
         </div>
-      ) : items.length === 0 ? (
+      ) : query.error ? null : items.length === 0 ? (
         <EmptyState title={filtered ? 'No events match these filters' : 'No activity yet'}>{filtered ? 'Try a wider date range or clear the filters.' : emptyHint}</EmptyState>
       ) : (
         <>
@@ -155,12 +218,14 @@ function Timeline({ filters, showWorkspace, actors, entities, onFilters, emptyHi
             ))}
           </ol>
           <div className="split" style={{ justifyContent: 'center' }}>
-            {q.hasNextPage ? (
-              <Button loading={q.isFetchingNextPage} onClick={() => q.fetchNextPage()}>
+            {query.hasNextPage ? (
+              <Button loading={query.isFetchingNextPage} onClick={() => query.fetchNextPage()}>
                 Load older events
               </Button>
             ) : (
-              <span className="caption subtle">Start of the log · {plural(items.length, 'event')}</span>
+              <span className="caption subtle">
+                {filtered ? 'End of matching events' : 'Start of the log'} · {plural(items.length, 'event')}
+              </span>
             )}
           </div>
         </>
@@ -173,7 +238,11 @@ export function ActivityPage() {
   const ws = useCurrentWorkspace();
   const [filters, setFilters] = useState<AuditFilters>({ workspaceId: ws.id });
   const members = useMembers(ws.slug);
-  const actors = (members.data?.items ?? []).map((m) => ({ value: m.user_id, label: m.name }));
+  const actors = (members.data?.items ?? []).map((m) => ({
+    value: m.user_id,
+    label: m.name,
+  }));
+  const isAdmin = ws.role === 'admin';
   return (
     <div className="page">
       <PageHeader
@@ -182,15 +251,19 @@ export function ActivityPage() {
           { label: ws.name, to: `/w/${ws.slug}` },
         ]}
         title="Activity"
-        meta={<span>Every change in {ws.name}, newest first. Select an event to see what changed.</span>}
+        meta={
+          <span>
+            {isAdmin ? `Every change in ${ws.name}, newest first.` : `Model approvals and dataset uploads in ${ws.name}, newest first.`} Select an event to see what changed.
+          </span>
+        }
       />
       <Timeline
         filters={{ ...filters, workspaceId: ws.id }}
         onFilters={setFilters}
         showWorkspace={false}
         actors={actors}
-        entities={WS_ENTITIES}
-        emptyHint="Changes to datasets, records, the ROI model and members will appear here."
+        entities={isAdmin ? WS_ENTITIES : FEED_ENTITIES}
+        emptyHint={isAdmin ? 'Changes to datasets, records, the ROI model and members will appear here.' : 'Model versions and dataset uploads will appear here.'}
       />
     </div>
   );
@@ -199,39 +272,51 @@ export function ActivityPage() {
 export function AuditLogPage() {
   const me = useMe();
   const isOrgAdmin = me.data?.user.org_role === 'admin';
-  const users = useUsers(isOrgAdmin);
+  if (me.data && !isOrgAdmin) {
+    return (
+      <div className="page">
+        <PageHeader crumbs={[{ label: 'Admin' }]} title="Audit log" />
+        <NoPermission title="The audit log is for organization admins">
+          Each workspace has its own activity feed. Open a workspace from <Link to="/workspaces">the workspace list</Link> and choose Activity.
+        </NoPermission>
+      </div>
+    );
+  }
+  return <OrgAuditLog />;
+}
+
+function OrgAuditLog() {
+  const users = useUsers(true);
   const workspaces = useWorkspaces();
   const [filters, setFilters] = useState<AuditFilters>({});
-  const actors = (users.data?.items ?? []).map((u) => ({ value: u.id, label: u.name }));
-  const wsOptions = (workspaces.data?.items ?? []).filter((w) => isOrgAdmin || w.role === 'admin');
+  const actors = (users.data?.items ?? []).map((u) => ({
+    value: u.id,
+    label: u.name,
+  }));
+  const wsOptions = workspaces.data?.items ?? [];
   return (
     <div className="page">
       <PageHeader
         crumbs={[{ label: 'Admin' }]}
         title="Audit log"
-        meta={<span>{isOrgAdmin ? 'Every change across Example Corp, including org defaults and users.' : 'Changes in the workspaces you administer.'} Events cannot be edited or deleted.</span>}
+        meta={<span>Every change across Example Corp, including org defaults and users. Events cannot be edited or deleted.</span>}
       />
-      <div className="toolbar">
-        <Select
-          ariaLabel="Workspace"
-          value={filters.workspaceId ?? ALL}
-          onChange={(v) => setFilters({ ...filters, workspaceId: v === ALL ? undefined : v })}
-          options={[{ value: ALL, label: 'All workspaces' }, ...wsOptions.map((w) => ({ value: w.id, label: w.name }))]}
-          width={220}
-        />
-        {!isOrgAdmin && me.data && (
-          <span className="muted">
-            Org-level events are visible to org admins. <Link to="/">Back to overview</Link>
-          </span>
-        )}
-      </div>
       <Timeline
         filters={filters}
         onFilters={setFilters}
         showWorkspace
         actors={actors}
-        entities={isOrgAdmin ? [...ORG_ENTITIES, 'org'] : WS_ENTITIES}
+        entities={[...ORG_ENTITIES, 'org']}
         emptyHint="Changes across the organization will appear here."
+        leading={
+          <Select
+            ariaLabel="Workspace"
+            value={filters.workspaceId ?? ALL}
+            onChange={(v) => setFilters({ ...filters, workspaceId: v === ALL ? undefined : v })}
+            options={[{ value: ALL, label: 'All workspaces' }, ...wsOptions.map((w) => ({ value: w.id, label: w.name }))]}
+            width={180}
+          />
+        }
       />
     </div>
   );

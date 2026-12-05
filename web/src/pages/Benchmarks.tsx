@@ -66,7 +66,11 @@ function BaselineDialog({ open, onOpenChange, minutes, context }: { open: boolea
           <Field label="Workspace" htmlFor="bl-ws">
             <Select id="bl-ws" value={target} onChange={setSlug} options={editable.map((w) => ({ value: w.slug, label: w.name }))} />
           </Field>
-          <Field label="Task category" htmlFor="bl-cat" hint={categories.length ? `In this workspace: ${categories.join(', ')}` : 'Type the category exactly as it appears in your records.'}>
+          <Field
+            label="Task category"
+            htmlFor="bl-cat"
+            hint={categories.length ? `In this workspace: ${categories.join(', ')}` : 'Type the category exactly as it appears in your records.'}
+          >
             <Input id="bl-cat" list="bl-cats" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={categories[0] ?? 'e.g. Policy question'} />
             <datalist id="bl-cats">
               {categories.map((c) => (
@@ -85,6 +89,9 @@ function BaselineDialog({ open, onOpenChange, minutes, context }: { open: boolea
 
 export function BenchmarksPage() {
   const q = useReference();
+  const workspaces = useWorkspaces();
+  // Only people who can edit some workspace's model can use a benchmark as a baseline.
+  const canUseBaseline = (workspaces.data?.items ?? []).some((w) => (w.role === 'editor' || w.role === 'admin') && !w.archived_at);
   const colors = useChartColors();
   const [helper, setHelper] = useState<{ minutes: number; context: string } | null>(null);
   const d = q.data;
@@ -112,11 +119,16 @@ export function BenchmarksPage() {
             <div className="section__head">
               <div className="section__titles">
                 <h2 id="bm-channels">Speed-up and automation by channel</h2>
-                <p className="section__desc">How long tasks take a person alone versus with AI, and how much of the work is fully delegated, for agents (API) versus people working directly in a chat tool.</p>
+                <p className="section__desc">
+                  How long tasks take a person alone versus with AI, and how much of the work is fully delegated, for agents (API) versus people working directly in a chat tool.
+                </p>
               </div>
-              {agent && (
+              {agent && canUseBaseline && (
                 <div className="section__actions">
-                  <Button icon={<Wand2 />} onClick={() => setHelper({ minutes: agent.human_only_minutes, context: `${agent.label}: ${agent.human_only_minutes} human-only minutes` })}>
+                  <Button
+                    icon={<Wand2 />}
+                    onClick={() => setHelper({ minutes: agent.human_only_minutes, context: `${agent.label}: ${agent.human_only_minutes} human-only minutes` })}
+                  >
                     Use as category baseline
                   </Button>
                 </div>
@@ -188,7 +200,9 @@ export function BenchmarksPage() {
           <section className="section" aria-labelledby="bm-occ">
             <div className="section__titles">
               <h2 id="bm-occ">By occupation</h2>
-              <p className="section__desc">Share of AI usage, automation and speed-up by occupational group. Use it to judge whether your team's assumed speed-up is in a plausible range.</p>
+              <p className="section__desc">
+                Share of AI usage, automation and speed-up by occupational group. Use it to judge whether your team's assumed speed-up is in a plausible range.
+              </p>
             </div>
             <DataTable
               caption="Occupation benchmarks"
@@ -247,7 +261,11 @@ export function BenchmarksPage() {
                   />
                 }
               >
-                <HBarChart data={[...d.workloads].sort((a, b) => b.cost_usd - a.cost_usd).map((w) => ({ label: w.workload, value: w.cost_usd }))} format={(v) => money(v, { precise: true })} tooltipLabel="Median cost" />
+                <HBarChart
+                  data={[...d.workloads].sort((a, b) => b.cost_usd - a.cost_usd).map((w) => ({ label: w.workload, value: w.cost_usd }))}
+                  format={(v) => money(v, { precise: true })}
+                  tooltipLabel="Median cost"
+                />
               </ChartFrame>
             </div>
             <Source refData={d} id="exgentic" note="1,781 OpenTelemetry agent traces" />
