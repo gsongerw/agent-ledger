@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { and, asc, desc, eq, inArray, max, min, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, max, min, or, sql, type SQL } from 'drizzle-orm';
 import { parse as parseCsv } from 'csv-parse';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -18,6 +18,7 @@ import {
   toInsert,
   type FieldError,
 } from '../services/records';
+import type { DB } from '../db/client';
 import { attachmentHeader, csvUnescape, safeStringifier } from '../csv';
 import { issueContext, recordConditions, recordFilterQuery, type IssueContext } from '../services/recordFilter';
 
@@ -203,7 +204,7 @@ async function readUpload(req: FastifyRequest, limitBytes: number): Promise<{ fi
   return { filename, columns, rows };
 }
 
-async function datasetSummaries(db: import('../db/client').DB, where?: SQL) {
+async function datasetSummaries(db: DB, where?: SQL) {
   const rows = await db
     .select({
       d: datasets,

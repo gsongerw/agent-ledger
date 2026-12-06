@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  analyze,
-  computeRun,
   median,
   orgDefaultsToMaps,
   rateFor,
@@ -10,7 +8,7 @@ import {
   validateParams,
   FALLBACK_DEFAULT_RATE,
 } from '../src';
-import { direct, janFeb, params, runB, runs } from './fixtures';
+import { params } from './fixtures';
 
 const org = {
   labour_rates: [

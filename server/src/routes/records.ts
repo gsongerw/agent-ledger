@@ -7,6 +7,7 @@ import { findDataset } from '../lookup';
 import { decodeCursor, pageOf } from '../pagination';
 import { invalidateWorkspace } from '../services/analysis';
 import { normalizeRecord, serializeRecord, toInsert, type RecordValues } from '../services/records';
+import type { DB } from '../db/client';
 import { logActivity } from '../services/activity';
 import { issueContext, recordConditions, recordFilterQuery, recordIssues } from '../services/recordFilter';
 
@@ -41,7 +42,7 @@ function describe(v: RecordValues | ReturnType<typeof serializeRecord>) {
   return `${v.task_category}${v.task_ref ? ` (${v.task_ref})` : ''}`;
 }
 
-const touch = (db: import('../db/client').DB, id: string) => db.update(datasets).set({ updatedAt: new Date() }).where(eq(datasets.id, id));
+const touch = (db: DB, id: string) => db.update(datasets).set({ updatedAt: new Date() }).where(eq(datasets.id, id));
 
 export async function recordRoutes(app: FastifyInstance) {
   const { db } = app.ctx;
