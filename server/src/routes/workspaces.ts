@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { asc, count, eq, sql } from 'drizzle-orm';
-import { monthsInPeriod, previousPeriod, sumTotals, usefulnessShare, type ComparisonRow } from '@agent-ledger/engine';
+import { monthsInPeriod, previousPeriod, sumTotals, usefulnessShare, type ComparisonRow, type Usefulness } from '@agent-ledger/engine';
 import { z } from 'zod';
 import { datasets, records, workspaces } from '../db/schema';
 import { findWorkspace, type Workspace } from '../lookup';
@@ -38,6 +38,12 @@ export async function workspaceRoutes(app: FastifyInstance) {
     return serializeWorkspace(await findWorkspace(db, id));
   });
 
+  /** Share of runs in Useful categories across workspaces (null without runs). */
+  const shareOf = (us: Usefulness[]) => {
+    const total = us.reduce((s, u) => s + u.total_runs, 0);
+    return total > 0 ? us.reduce((s, u) => s + u.useful_runs, 0) / total : null;
+  };
+
   /** Org overview: every workspace's analysis for the period, summed, plus the agent-vs-direct rows of all of them. */
   app.get('/overview', async (req) => {
     const period = parsePeriod(periodQuery.parse(req.query));
@@ -62,11 +68,13 @@ export async function workspaceRoutes(app: FastifyInstance) {
         prevMonths,
       ),
       usefulness: usefulnessShare(comparison, totals.runs),
+      previous_usefulness_share: shareOf(rows.map((r) => r.previous_usefulness)),
       workspaces: rows.map((r) => ({
         workspace: r.workspace,
         totals: r.analysis.totals,
         previous_totals: r.previous_totals,
         usefulness: r.analysis.usefulness,
+        previous_usefulness: r.previous_usefulness,
         warnings: r.analysis.warnings,
         data: r.data,
       })),

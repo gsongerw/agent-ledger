@@ -40,8 +40,16 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
   app.decorate('ctx', { db, config });
   await app.register(multipart, { limits: { fileSize: config.uploadLimitBytes, files: 1 } });
 
-  // A single-user local demo has no sign-in. One cheap guard still applies: a browser page
-  // on another site cannot make state-changing requests (its Origin would not match).
+  // A single-user local demo has no sign-in, so two cheap guards apply:
+  // 1. Only known host names are answered, which blocks DNS-rebinding pages from reading the API.
+  // 2. A browser page on another site cannot make state-changing requests (its Origin would not match).
+  const allowedHosts = new Set(config.allowedHosts);
+  app.addHook('onRequest', async (req, reply) => {
+    const host = (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '');
+    if (!allowedHosts.has(host)) {
+      return reply.status(421).send({ error: { code: 'host_not_allowed', message: `Host "${host}" is not allowed. Add it to ALLOWED_HOSTS to serve it.` } });
+    }
+  });
   app.addHook('onRequest', async (req) => {
     if (!req.url.startsWith('/api/')) return;
     if (req.url.includes('%00')) throw new AppError(400, 'bad_request', 'Request contains a NUL byte');

@@ -7,6 +7,8 @@ import { generateSampleData } from '@agent-ledger/seed';
 import { call, ANCHOR, PERIOD, Q, setupApp, type TestCtx } from './helpers';
 import { seedDatabase } from '../src/services/seed';
 import { describeChanges } from '../src/routes/assumptions';
+import { buildApp } from '../src/app';
+import { loadConfig } from '../src/config';
 
 let ctx: TestCtx;
 const ids: Record<string, string> = {};
@@ -146,6 +148,9 @@ describe('ROI assumptions', () => {
     expect(act.summary).toBe(`Set the baseline for Leave request to ${median} min (median of direct tasks)`);
     expect((await call(ctx, 'POST', '/workspaces/hr-service-delivery/assumptions/baseline', { category: 'Not a category' })).statusCode).toBe(400);
     expect((await call(ctx, 'POST', '/workspaces/hr-service-delivery/assumptions/baseline', { category: 'Not a category', minutes: 12 })).statusCode).toBe(200);
+    // The client passes the median it displayed for its own period.
+    await call(ctx, 'POST', '/workspaces/hr-service-delivery/assumptions/baseline', { category: 'Policy question', minutes: 12.5, from_median: true });
+    expect((await call(ctx, 'GET', '/activity')).json().items[0].summary).toBe('Set the baseline for Policy question to 12.5 min (median of direct tasks)');
   });
 
   it('describes changes in plain words', () => {
@@ -190,6 +195,15 @@ describe('the demo has no sign-in, roles, approvals or audit', () => {
     const same = await call(ctx, 'GET', '/workspaces', undefined, { origin: 'https://evil.example', host: 'localhost:3000' });
     expect(same.statusCode).toBe(200);
     expect((await call(ctx, 'GET', '/workspaces/a%00b')).statusCode).toBe(400);
+  });
+
+  it('answers only known host names (DNS-rebinding guard)', async () => {
+    const rebound = await call(ctx, 'GET', '/workspaces', undefined, { host: 'attacker.example:3000' });
+    expect(rebound.statusCode).toBe(421);
+    expect((await call(ctx, 'GET', '/workspaces', undefined, { host: '127.0.0.1:3000' })).statusCode).toBe(200);
+    const extra = await buildApp({ config: { ...loadConfig({ ALLOWED_HOSTS: 'ledger.internal' }), webDist: null }, db: ctx.db });
+    expect((await extra.inject({ method: 'GET', url: '/api/v1/workspaces', headers: { host: 'ledger.internal' } })).statusCode).toBe(200);
+    await extra.close();
   });
 });
 

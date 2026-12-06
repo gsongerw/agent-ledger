@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { asc, eq, sql } from 'drizzle-orm';
-import { median, validateParams, type ModelParams } from '@agent-ledger/engine';
+import { addDays, median, validateParams, type ModelParams } from '@agent-ledger/engine';
 import { z } from 'zod';
 import { assumptions, datasets, orgDefaults, records } from '../db/schema';
 import { badRequest } from '../errors';
@@ -30,7 +30,7 @@ const orgDefaultsBody = z
 
 const SCALAR_LABEL: Record<string, [string, string]> = {
   default_review_minutes: ['review time', ' min'],
-  partial_credit: ['partial credit', ''],
+  partial_credit: ['value of a partial result', ''],
   failure_rework_minutes: ['rework per failure', ' min'],
   platform_cost_monthly: ['platform cost', ' $/month'],
 };
@@ -79,12 +79,15 @@ export async function assumptionRoutes(app: FastifyInstance) {
     const { id } = z.object({ id: z.string().min(1).max(120) }).parse(req.params);
     const ws = await findWorkspace(db, id);
     const [own, defaults, resolved] = await Promise.all([loadAssumptions(db, ws.id), loadOrgDefaults(db), workspaceParams(db, ws.id)]);
+    // Counts cover the app's default period (the last 90 days, ending today UTC); every category is listed.
+    const period = defaultPeriod();
+    const inPeriod = sql`${records.occurredAt} >= ${`${period.from}T00:00:00Z`}::timestamptz and ${records.occurredAt} < ${`${addDays(period.to, 1)}T00:00:00Z`}::timestamptz`;
     const cats = await db
       .select({
         category: records.taskCategory,
-        agent: sql<number>`count(*) filter (where ${datasets.kind} = 'agent_runs')`.mapWith(Number),
-        agentNoBaseline: sql<number>`count(*) filter (where ${datasets.kind} = 'agent_runs' and ${records.humanBaselineMinutes} is null)`.mapWith(Number),
-        direct: sql<number>`count(*) filter (where ${datasets.kind} = 'direct_tasks')`.mapWith(Number),
+        agent: sql<number>`count(*) filter (where ${datasets.kind} = 'agent_runs' and ${inPeriod})`.mapWith(Number),
+        agentNoBaseline: sql<number>`count(*) filter (where ${datasets.kind} = 'agent_runs' and ${records.humanBaselineMinutes} is null and ${inPeriod})`.mapWith(Number),
+        direct: sql<number>`count(*) filter (where ${datasets.kind} = 'direct_tasks' and ${inPeriod})`.mapWith(Number),
       })
       .from(records)
       .innerJoin(datasets, eq(datasets.id, records.datasetId))
@@ -98,9 +101,10 @@ export async function assumptionRoutes(app: FastifyInstance) {
       .where(eq(datasets.workspaceId, ws.id))
       .groupBy(records.model)
       .orderBy(asc(records.model));
-    const medians = await directMedians(ws.id);
+    const medians = await directMedians(ws.id, period);
     return {
       workspace: { id: ws.id, name: ws.name, slug: ws.slug },
+      period,
       params: own.params,
       resolved,
       updated_at: own.updatedAt?.toISOString() ?? null,
@@ -116,12 +120,22 @@ export async function assumptionRoutes(app: FastifyInstance) {
     };
   });
 
-  async function directMedians(workspaceId: string): Promise<Map<string, number>> {
+  /** The app's default period: the last 90 days, ending today (UTC). */
+  function defaultPeriod() {
+    const to = new Date().toISOString().slice(0, 10);
+    return { from: addDays(to, -89), to };
+  }
+
+  /** Median direct-task minutes per category, over the given period when there is one. */
+  async function directMedians(workspaceId: string, period?: { from: string; to: string }): Promise<Map<string, number>> {
+    const within = period
+      ? sql` and ${records.occurredAt} >= ${`${period.from}T00:00:00Z`}::timestamptz and ${records.occurredAt} < ${`${addDays(period.to, 1)}T00:00:00Z`}::timestamptz`
+      : sql``;
     const rows = await db
       .select({ category: records.taskCategory, minutes: records.durationMinutes })
       .from(records)
       .innerJoin(datasets, eq(datasets.id, records.datasetId))
-      .where(sql`${datasets.workspaceId} = ${workspaceId} and ${datasets.kind} = 'direct_tasks' and ${records.durationMinutes} is not null`);
+      .where(sql`${datasets.workspaceId} = ${workspaceId} and ${datasets.kind} = 'direct_tasks' and ${records.durationMinutes} is not null${within}`);
     const by = new Map<string, number[]>();
     for (const r of rows) by.set(r.category, [...(by.get(r.category) ?? []), r.minutes!]);
     return new Map([...by].map(([k, v]) => [k, Math.round(median(v)! * 10) / 10]));
@@ -156,12 +170,19 @@ export async function assumptionRoutes(app: FastifyInstance) {
    */
   app.post('/workspaces/:id/assumptions/baseline', async (req) => {
     const { id } = z.object({ id: z.string().min(1).max(120) }).parse(req.params);
-    const body = z.object({ category: z.string().trim().min(1).max(200), minutes: z.number().finite().min(0).max(100_000).optional() }).parse(req.body);
+    const body = z
+      .object({
+        category: z.string().trim().min(1).max(200),
+        minutes: z.number().finite().min(0).max(100_000).optional(),
+        /** The client passes the median it displayed (for its selected period) with this flag set. */
+        from_median: z.boolean().optional(),
+      })
+      .parse(req.body);
     const ws = await findWorkspace(db, id);
     let minutes = body.minutes;
-    let source = '';
+    let source = body.from_median ? ' (median of direct tasks)' : '';
     if (minutes === undefined) {
-      const m = (await directMedians(ws.id)).get(body.category);
+      const m = (await directMedians(ws.id, defaultPeriod())).get(body.category);
       if (m === undefined) throw badRequest(`There are no direct tasks in "${body.category}" to take a median from. Enter a baseline instead.`);
       minutes = m;
       source = ' (median of direct tasks)';

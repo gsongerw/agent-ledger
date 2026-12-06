@@ -344,7 +344,16 @@ export function normalizeHeader(h: string): string {
     .replace(/^_+|_+$/g, '');
 }
 
-/** Suggests which uploaded column feeds each standard field (each column used once). */
+/** Maps a normalised header that names a token count to its field, or null. */
+export function tokenField(n: string): 'tokens_in' | 'tokens_out' | 'tokens_cached' | null {
+  const words = n.split('_');
+  if (!words.some((w) => /^(tok|toks|token|tokens|tkn|tkns)$/.test(w))) return null;
+  if (words.some((w) => /^(cache|cached|caching)$/.test(w))) return 'tokens_cached';
+  if (words.some((w) => /^(out|output|outputs|completion|completions|generated|response)$/.test(w))) return 'tokens_out';
+  if (words.some((w) => /^(in|input|inputs|prompt|prompts|request)$/.test(w))) return 'tokens_in';
+  return null;
+}
+
 const GENERIC_SYNONYMS = new Set(['minutes', 'duration', 'time', 'date', 'type', 'task', 'status', 'state', 'review', 'baseline', 'result']);
 
 /**
@@ -366,6 +375,15 @@ export function suggestMapping(columns: string[], kind: DatasetKind): Record<str
         used.add(hit.c);
         break;
       }
+    }
+  }
+  // Pass 1b: token columns in any word order and abbreviation ("Output toks", "tokens out", "in tok").
+  for (const x of normalized) {
+    if (used.has(x.c)) continue;
+    const key = tokenField(x.n);
+    if (key && key in mapping && !mapping[key]) {
+      mapping[key] = x.c;
+      used.add(x.c);
     }
   }
   for (const spec of specs) {

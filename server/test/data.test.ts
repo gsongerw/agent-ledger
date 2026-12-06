@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { call, multipart, Q, setupApp, type TestCtx } from './helpers';
-import { parseNumber } from '../src/services/records';
+import { parseNumber, suggestMapping } from '../src/services/records';
 import { csvSafe, csvUnescape } from '../src/csv';
 
 let ctx: TestCtx;
@@ -115,8 +115,21 @@ describe('guided upload with a messy CSV', () => {
     expect(tpl.body.split('\n')[0]).toBe(
       'occurred_at,task_category,task_ref,actor,model,tokens_in,tokens_out,tokens_cached,duration_minutes,outcome,human_baseline_minutes,review_minutes',
     );
+    // Example rows use priced models and recent dates, so they import cleanly into the default period.
+    const prices = (await call(ctx, 'GET', '/org-defaults')).json().token_prices.map((p: { model: string }) => p.model);
+    const rows = tpl.body.trim().split('\n').slice(1).map((l: string) => l.split(','));
+    for (const r of rows) {
+      expect(prices).toContain(r[4]);
+      expect(Date.now() - Date.parse(r[0]!)).toBeLessThan(7 * 86_400_000);
+    }
     const direct = await newDataset('finance-operations', 'Template direct', 'direct_tasks');
     expect((await call(ctx, 'GET', `/datasets/${direct.id}/template.csv`)).body.split('\n')[0]).toBe('occurred_at,task_category,task_ref,actor,duration_minutes,outcome');
+  });
+
+  it('maps token columns written in any order or abbreviation', () => {
+    const m = suggestMapping(['Date', 'Workflow', 'LLM', 'In tok', 'Output toks', 'tokens cached', 'Result'], 'agent_runs');
+    expect(m).toMatchObject({ occurred_at: 'Date', task_category: 'Workflow', model: 'LLM', tokens_in: 'In tok', tokens_out: 'Output toks', tokens_cached: 'tokens cached', outcome: 'Result' });
+    expect(suggestMapping(['when', 'category', 'tokens out', 'prompt tkns'], 'agent_runs')).toMatchObject({ tokens_out: 'tokens out', tokens_in: 'prompt tkns' });
   });
 
   it('parses thousands separators strictly and explains ambiguous commas', async () => {

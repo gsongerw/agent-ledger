@@ -15,6 +15,7 @@ import {
   type RoiParams,
   type Totals,
   type Trend,
+  type Usefulness,
 } from '@agent-ledger/engine';
 import { z } from 'zod';
 import { isoDay } from '../validation';
@@ -161,6 +162,8 @@ export interface WorkspaceAnalysis {
   params: RoiParams;
   analysis: Analysis;
   previous_totals: Totals;
+  /** Usefulness in the previous period, computed with the same assumptions. */
+  previous_usefulness: Usefulness;
   /** Weekly (<=120 days) or monthly buckets, never before the first record, with a run-rate projection for a partial bucket. */
   trend: Trend;
   data: Awaited<ReturnType<typeof dataFreshness>> & { period_agent_runs: number; period_direct_tasks: number };
@@ -178,6 +181,7 @@ export async function analyzeWorkspace(db: DB, ws: Workspace, period: Period): P
   const inputs = await loadInputs(db, ws.id, prev.from, period.to);
   const current = computeResults(inputs.runs, inputs.direct, params, period);
   const previous = computeResults(inputs.runs, inputs.direct, params, prev);
+  const prevAnalysis = analyzeResults(previous, params, prev);
   const firstDay = data.first_record_at?.slice(0, 10) ?? period.to;
   const range = { from: firstDay > prev.from ? firstDay : prev.from, to: period.to };
   const trend = range.from <= range.to ? trendBuckets(computeResults(inputs.runs, [], params, range).runs, params, period, range) : { granularity: 'week' as const, buckets: [] };
@@ -188,7 +192,8 @@ export async function analyzeWorkspace(db: DB, ws: Workspace, period: Period): P
     previous_period: prev,
     params,
     analysis: analyzeResults(current, params, period),
-    previous_totals: analyzeResults(previous, params, prev).totals,
+    previous_totals: prevAnalysis.totals,
+    previous_usefulness: prevAnalysis.usefulness,
     trend,
     data: { ...data, period_agent_runs: current.runs.length, period_direct_tasks: current.direct.length },
     provenance: { assumptions_updated_at: own.updatedAt?.toISOString() ?? null, org_defaults_updated_at: defaults?.updatedAt.toISOString() ?? null },

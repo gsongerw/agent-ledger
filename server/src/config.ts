@@ -23,6 +23,8 @@ export interface Config {
   webDist: string | null;
   migrationsDir: string;
   uploadLimitBytes: number;
+  /** Host names the server answers to (blocks DNS rebinding). Always includes localhost and loopback addresses. */
+  allowedHosts: string[];
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -34,5 +36,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     webDist: env.WEB_DIST ?? findUp(here, 'web/dist'),
     migrationsDir: env.MIGRATIONS_DIR ?? findUp(here, 'drizzle') ?? path.join(here, '../drizzle'),
     uploadLimitBytes: 20 * 1024 * 1024,
+    allowedHosts: [
+      'localhost',
+      '127.0.0.1',
+      '[::1]',
+      ...(env.ALLOWED_HOSTS ?? '')
+        .split(',')
+        .map((h) => h.trim().toLowerCase())
+        .filter(Boolean),
+    ],
   };
 }

@@ -147,7 +147,11 @@ function previewPayload(s: StagedUpload, mapping: Record<string, string | null>,
       required: f.required[kind] && !(f.key === 'outcome' && kind === 'direct_tasks'),
     })),
     mapping,
-    rows: s.rows.slice(0, 20).map((raw, i) => ({ row: i + 1, raw, errors: v.rowErrors.get(i) ?? [] })),
+    rows: s.rows.slice(0, 20).map((raw, i) => {
+      // Valid rows also carry the normalised values that the import will store.
+      const { value } = normalizeRecord(applyMapping(raw, mapping), kind);
+      return { row: i + 1, raw, stored: value ? { ...value, extra: undefined } : null, errors: v.rowErrors.get(i) ?? [] };
+    }),
     validation: { valid_count: v.valid_count, error_count: v.error_count, errors: v.errors },
     warnings: uploadWarnings(s, mapping, kind, ctx),
   };
@@ -464,20 +468,34 @@ export async function datasetRoutes(app: FastifyInstance) {
     return exportCsv(reply, dataset, and(...recordConditions(id, q, ctx, dataset.kind))!, filtered ? '-filtered' : '');
   });
 
-  /** A CSV template with the standard headers and two example rows for this dataset kind. */
+  /**
+   * A CSV template with the standard headers and two example rows for this dataset kind:
+   * recent dates (inside the default 90-day period), a task category this workspace
+   * already uses, and a model id that has a token price.
+   */
   app.get('/datasets/:id/template.csv', async (req, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { dataset } = await findDataset(db, id);
+    const { dataset, ws } = await findDataset(db, id);
     const fields = fieldsFor(dataset.kind).map((f) => f.key);
+    const [cat] = await db
+      .select({ c: records.taskCategory, n: sql<number>`count(*)`.mapWith(Number) })
+      .from(records)
+      .innerJoin(datasets, eq(records.datasetId, datasets.id))
+      .where(eq(datasets.workspaceId, ws.id))
+      .groupBy(records.taskCategory)
+      .orderBy(desc(sql`count(*)`))
+      .limit(1);
+    const category = cat?.c ?? 'Invoice matching';
+    const day = (offset: number, time: string) => `${new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10)}T${time}:00Z`;
     const examples: Record<string, unknown>[] =
       dataset.kind === 'agent_runs'
         ? [
-            { occurred_at: '2026-01-15T09:30:00Z', task_category: 'Invoice matching', task_ref: 'INV-1001', actor: 'invoice-bot', model: 'claude-sonnet-4.5', tokens_in: 18000, tokens_out: 1200, tokens_cached: 6000, duration_minutes: 2.5, outcome: 'success', human_baseline_minutes: 12, review_minutes: 1.5 },
-            { occurred_at: '2026-01-15T10:05:00Z', task_category: 'Invoice matching', task_ref: 'INV-1002', actor: 'invoice-bot', model: 'claude-sonnet-4.5', tokens_in: 22000, tokens_out: 900, tokens_cached: '', duration_minutes: 3, outcome: 'failed', human_baseline_minutes: '', review_minutes: '' },
+            { occurred_at: day(2, '09:30'), task_category: category, task_ref: 'REF-1001', actor: 'agent', model: 'claude-sonnet-4-5', tokens_in: 18000, tokens_out: 1200, tokens_cached: 6000, duration_minutes: 2.5, outcome: 'success', human_baseline_minutes: 12, review_minutes: 1.5 },
+            { occurred_at: day(1, '10:05'), task_category: category, task_ref: 'REF-1002', actor: 'agent', model: 'claude-haiku-4-5', tokens_in: 22000, tokens_out: 900, tokens_cached: '', duration_minutes: 3, outcome: 'failed', human_baseline_minutes: '', review_minutes: '' },
           ]
         : [
-            { occurred_at: '2026-01-15T09:30:00Z', task_category: 'Invoice matching', task_ref: 'INV-0991', actor: 'AP team', duration_minutes: 14, outcome: 'success' },
-            { occurred_at: '2026-01-15T11:10:00Z', task_category: 'Vendor onboarding', task_ref: 'VEN-210', actor: 'AP team', duration_minutes: 35, outcome: '' },
+            { occurred_at: day(2, '09:30'), task_category: category, task_ref: 'REF-0991', actor: 'Team', duration_minutes: 14, outcome: 'success' },
+            { occurred_at: day(1, '11:10'), task_category: category, task_ref: 'REF-0992', actor: 'Team', duration_minutes: 35, outcome: '' },
           ];
     const stringifier = safeStringifier(fields);
     reply.header('content-type', 'text/csv; charset=utf-8');
