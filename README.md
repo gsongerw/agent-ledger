@@ -10,7 +10,9 @@ Agent Ledger is a small demo app that answers one question: **are AI agents wort
 
 The data is a fictional org, **Example Corp**, with four workspaces (Customer Support, Engineering Productivity, Finance Operations, HR Service Delivery). Every seeded dataset is labelled as sample data, and the Activity log is a labelled sample log.
 
-There is no sign-in: you are automatically signed in as **Avery Chen (Admin)**. Run it locally; do not expose it to a network you don't trust.
+There is no sign-in: you are automatically signed in as **Avery Chen (Admin)**. Run it locally; do not expose it to a network you don't trust. The server and the dev server listen on localhost only, and the server answers only to known host names.
+
+For a guided walkthrough, follow the [two-minute demo script](docs/DEMO.md).
 
 ## Quickstart
 
@@ -40,7 +42,7 @@ Open http://localhost:5173. The health check is `GET http://localhost:3000/api/v
 
 | Page | What it shows |
 |---|---|
-| Overview | A one-sentence answer, six KPIs (net value, ROI, hours saved, agent runs, success rate, usefulness share), a team table with category verdicts and a ranked "saving per successful task" chart. |
+| Overview | A one-sentence answer, six KPIs (net value, ROI, hours saved, agent runs, success rate, runs in Useful categories), a team table with category verdicts and a "saving per successful task" chart coloured by verdict. |
 | Workspace | The four questions for one team, each with a generated one-sentence answer, the verdict table and the savings chart. |
 | ROI assumptions | One editable set of assumptions per workspace (baselines, review/rework minutes, partial credit, platform cost, labour rates, token prices), inheriting org defaults, with a live preview. Save applies immediately. |
 | Datasets / Add dataset | Every dataset, and a guided flow: name, workspace and kind → upload a CSV (or start from the template) → map columns → review errors and warnings → import. |
@@ -57,11 +59,11 @@ For each task category the agent's cost per successful task is compared with doi
 - **Not useful**: the agent costs the same or more per success.
 - **Not enough data**: fewer than 30 tasks on either side, or most agent runs have no human baseline.
 
-The **usefulness share** is the share of agent runs that fall in Useful categories.
+Cost per success is the total cost divided by the successful tasks, on both sides: for agents, token, review and rework cost. It is the same figure everywhere in the app. **Runs in Useful categories** is the share of agent runs that fall in Useful categories.
 
 ## How ROI is computed
 
-A workspace's ROI assumptions supply labour rates, token prices, category baselines, review and rework minutes, partial credit and platform cost. Anything it doesn't set is inherited from the org defaults. For each agent run:
+A workspace's ROI assumptions supply labour rates, token prices, category baselines, review and rework minutes, the value of a partial result and platform cost. Anything it doesn't set is inherited from the org defaults. For each agent run:
 
 - **value** is the outcome credit × human baseline minutes × the loaded hourly rate;
 - **cost** is token cost + human review time + rework time on failures;
@@ -96,6 +98,7 @@ CSV exports neutralize spreadsheet formulas and imports undo that, so exports ro
 | `DATABASE_URL` | `postgres://ledger:ledger@localhost:5432/ledger` | Postgres connection |
 | `PORT` | `3000` | API (and production web) port |
 | `HOST` | `127.0.0.1` | Listen address (the Docker image sets `0.0.0.0`) |
+| `ALLOWED_HOSTS` | empty | Extra host names the server answers to, comma-separated (`localhost`, `127.0.0.1` and `[::1]` are always allowed). Requests for any other host get 421, which blocks DNS rebinding. |
 | `SEED_ANCHOR_DATE` | today (UTC) | Last day of generated sample activity |
 
 ## Commands
@@ -109,6 +112,7 @@ CSV exports neutralize spreadsheet formulas and imports undo that, so exports ro
 | `pnpm test:coverage` | Engine tests with V8 coverage |
 | `pnpm db:migrate` / `pnpm db:seed [--reset]` | Applies migrations / seeds sample data |
 | `pnpm --filter @agent-ledger/seed verdicts` | Prints the usefulness verdict per workspace and category |
+| `pnpm --filter @agent-ledger/seed demo-csv` | Regenerates `demo-screens/demo-import.csv` with recent dates (see [docs/DEMO.md](docs/DEMO.md)) |
 | `pnpm e2e` | Playwright smoke suite (pages, numbers, Add dataset, assumptions, benchmarks) |
 | `pnpm screenshots` | Every page at 1440×900 and 1280×800, saved to `e2e/screenshots/` |
 

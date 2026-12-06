@@ -21,6 +21,8 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://ledger:ledger@db:5432/ledger
+      # Extra host names to answer to, comma-separated (localhost is always allowed).
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
     ports:
       # No sign-in: publish on localhost only.
       - "127.0.0.1:${PORT:-3000}:3000"
