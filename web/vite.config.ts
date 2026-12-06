@@ -8,7 +8,8 @@ export default defineConfig({
   server: {
     port: Number(process.env.WEB_PORT ?? 5173),
     strictPort: true,
-    host: true,
+    // Local only: the demo has no sign-in, so never expose the dev server on the network.
+    host: '127.0.0.1',
     // changeOrigin stays false so the API's Origin check sees matching hosts.
     proxy: { '/api': { target: apiTarget, changeOrigin: false } },
   },

@@ -98,7 +98,11 @@ export function WorkspacePage() {
   const recordsHref = (params: Record<string, string>) => (agentDataset ? `/datasets/${agentDataset.id}${qs({ ...params, from: period.from, to: period.to })}` : null);
 
   const baseline = useMutation({
-    mutationFn: (category: string) => api.post<{ minutes: number }>(`/workspaces/${ws.slug}/assumptions/baseline`, { category }),
+    // Sends the median shown in the table (for the selected period), so the saved value matches the label.
+    mutationFn: (category: string) => {
+      const m = q.data?.analysis.comparison.find((r) => r.task_category === category)?.direct_median_minutes;
+      return api.post<{ minutes: number }>(`/workspaces/${ws.slug}/assumptions/baseline`, m != null ? { category, minutes: Math.round(m * 10) / 10, from_median: true } : { category });
+    },
     onSuccess: async (r, category) => {
       await Promise.all(ANALYSIS_KEYS.map((k) => qc.invalidateQueries({ queryKey: [...k] })));
       toast.success(`Baseline for ${category} set to ${minutes(r.minutes)}`, { description: 'The median of its direct tasks. You can change it on the ROI assumptions page.' });
@@ -179,6 +183,8 @@ export function WorkspacePage() {
               provenance,
               recordsHref: recordsHref({}),
               issuesHref: recordsHref({ issue: 'missing_baseline' }),
+              prevUsefulShare: a?.previous_usefulness.share,
+              verdictsHref: '#usefulness',
             })}
             loading={q.isLoading}
           />
@@ -282,7 +288,7 @@ export function WorkspacePage() {
                         pendingCategory={baseline.isPending ? (baseline.variables ?? null) : null}
                       />
                     </section>
-                    <SavingsChart rows={a.analysis.comparison} stale={stale} />
+                    <SavingsChart rows={a.analysis.comparison} stale={stale} reworkMinutes={a.params.failure_rework_minutes} />
                   </>
                 ) : (
                   <EmptyState

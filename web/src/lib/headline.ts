@@ -21,7 +21,7 @@ export function overviewHeadline(totals: Totals, usefulness: Usefulness, teams: 
   const share =
     usefulness.share === null
       ? ''
-      : `; ${pct(usefulness.share, 0)} of agent runs are in categories where the agent beats doing the task directly`;
+      : `; ${pct(usefulness.share, 0)} of agent runs are in categories rated Useful (cheaper than doing the task directly and about as reliable)`;
   return `Across ${plural(teams, 'team')}, agents ${net} ${periodPhrase(periodLabel)}${share}.`;
 }
 
@@ -57,8 +57,8 @@ export function usefulnessAnswer(rows: ComparisonRow[], u: Usefulness): string {
   const useful = rows.filter((r) => r.verdict === 'useful').map((r) => r.task_category);
   const notUseful = rows.filter((r) => r.verdict === 'not_useful').map((r) => r.task_category);
   const head = useful.length
-    ? `The agent beats doing it directly in ${useful.length} of ${plural(rows.length, 'category', 'categories')} (${list(useful)}), which hold ${pct(u.share, 0)} of agent runs.`
-    : `The agent does not clearly beat doing it directly in any of the ${plural(rows.length, 'category', 'categories')} compared.`;
+    ? `${useful.length} of ${plural(rows.length, 'category', 'categories')} ${useful.length === 1 ? 'is' : 'are'} rated Useful, cheaper and about as reliable as doing the task directly (${list(useful)}); they hold ${pct(u.share, 0)} of agent runs.`
+    : `None of the ${plural(rows.length, 'category', 'categories')} compared is rated Useful (cheaper and about as reliable as doing the task directly).`;
   const tail = notUseful.length ? ` It costs more than direct work for ${list(notUseful)}.` : '';
   return head + tail;
 }

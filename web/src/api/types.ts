@@ -45,6 +45,7 @@ export interface WorkspaceAnalysis {
   params: RoiParams;
   analysis: Analysis;
   previous_totals: Totals;
+  previous_usefulness: Usefulness;
   trend: Trend;
   data: DataFreshness;
   provenance: { assumptions_updated_at: string | null; org_defaults_updated_at: string | null };
@@ -58,11 +59,13 @@ export interface Overview {
   totals: Totals;
   previous_totals: Totals;
   usefulness: Usefulness;
+  previous_usefulness_share: number | null;
   workspaces: {
     workspace: WorkspaceRef & { business_unit: string };
     totals: Totals;
     previous_totals: Totals;
     usefulness: Usefulness;
+    previous_usefulness: Usefulness;
     warnings: DataWarning[];
     data: DataFreshness;
   }[];
@@ -96,6 +99,8 @@ export interface OrgDefaults {
 
 export interface AssumptionsResponse {
   workspace: WorkspaceRef;
+  /** The period the category counts and medians cover (the last 90 days). */
+  period: Period;
   params: ModelParams;
   resolved: RoiParams;
   updated_at: string | null;
@@ -172,7 +177,7 @@ export interface UploadPreview {
   columns: { name: string; inferred_type: string; samples: string[] }[];
   fields: FieldInfo[];
   mapping: Record<string, string | null>;
-  rows: { row: number; raw: Record<string, string>; errors: { field: string; message: string }[] }[];
+  rows: { row: number; raw: Record<string, string>; stored: Record<string, string | number | null> | null; errors: { field: string; message: string }[] }[];
   validation: {
     valid_count: number;
     error_count: number;

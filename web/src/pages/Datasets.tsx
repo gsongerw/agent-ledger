@@ -4,7 +4,7 @@ import { useDatasets, useWorkspaces } from '../api/queries';
 import { PageHeader } from '../components/PageHeader';
 import { Button, Select } from '../ui/controls';
 import { Badge, DataTable, EmptyState, ErrorState, TableSkeleton } from '../ui/display';
-import { count, fmtDate, fmtShortDate, KIND_LABEL, relativeTime } from '../lib/format';
+import { count, fmtShortDate, KIND_LABEL, relativeTime } from '../lib/format';
 
 const ALL = '__all__';
 
@@ -72,7 +72,7 @@ export function DatasetsPage() {
               cell: (d) => (
                 <span title={d.description || d.source_note || undefined} className="split" style={{ gap: 6 }}>
                   <span className="cell-main">{d.name}</span>
-                  {/^sample data/i.test(d.description) && <Badge tone="outline">Sample data</Badge>}
+                  {/^sample data/i.test(d.description) && <Badge tone="outline">Sample</Badge>}
                 </span>
               ),
             },
@@ -83,7 +83,7 @@ export function DatasetsPage() {
               key: 'range',
               header: 'Date range',
               sortValue: (d) => d.first_at,
-              cell: (d) => (d.first_at ? `${fmtShortDate(d.first_at)} – ${fmtDate(d.last_at)}` : <span className="subtle">No records</span>),
+              cell: (d) => (d.first_at ? `${fmtShortDate(d.first_at)} – ${fmtShortDate(d.last_at)}` : <span className="subtle">No records</span>),
             },
             {
               key: 'issues',
@@ -101,7 +101,7 @@ export function DatasetsPage() {
                     </Badge>
                   </Link>
                 ) : (
-                  <span className="subtle">None</span>
+                  <span className="subtle" title="No issues">—</span>
                 ),
             },
             { key: 'updated', header: 'Updated', sortValue: (d) => d.updated_at, cell: (d) => <span className="muted">{relativeTime(d.updated_at)}</span> },

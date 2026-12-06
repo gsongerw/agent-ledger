@@ -18,7 +18,7 @@ type ScalarKey = keyof typeof DEFAULT_SCALARS;
 
 const SCALAR_META: Record<ScalarKey, { label: string; unit: string; step: number; max?: number; help: string }> = {
   default_review_minutes: { label: 'Review time per run', unit: 'min', step: 0.5, help: 'Minutes a person spends checking each agent run, when the record does not say.' },
-  partial_credit: { label: 'Partial credit', unit: '× value', step: 0.05, max: 1, help: 'Share of the time saved that counts when a run only partly succeeds (0 to 1).' },
+  partial_credit: { label: 'Value of a partial result (0–1)', unit: 'of full', step: 0.05, max: 1, help: 'Share of the time saved that counts when a run only partly succeeds: 0.5 means half the baseline minutes.' },
   failure_rework_minutes: { label: 'Rework per failure', unit: 'min', step: 1, help: 'Extra minutes a person spends fixing or redoing the work when a run fails.' },
   platform_cost_monthly: { label: 'Platform cost', unit: '$/month', step: 100, help: 'Licences and infrastructure for this workspace per month, prorated by day.' },
 };
@@ -147,7 +147,11 @@ function Editor({ data, params, setParams, highlight }: { data: AssumptionsRespo
 
   return (
     <div>
-      <Section id="baselines" title="Human baseline per task category" description="Minutes a person needs to do the task without an agent. Runs with no baseline of their own use this; runs with neither earn no value.">
+      <Section
+        id="baselines"
+        title="Human baseline per task category"
+        description={`Minutes a person needs to do the task without an agent. Runs with no baseline of their own use this; runs with neither earn no value. Counts are for the last 90 days (${fmtPeriod(data.period)}).`}
+      >
         <div className="table-wrap">
           <table className="table table--compact">
             <caption className="sr-only">Baselines</caption>
@@ -155,7 +159,7 @@ function Editor({ data, params, setParams, highlight }: { data: AssumptionsRespo
               <tr>
                 <th scope="col">Task category</th>
                 <th scope="col" className="num">
-                  Agent runs without a baseline
+                  Runs earning no value
                 </th>
                 <th scope="col" className="num">
                   Direct tasks · median
@@ -181,7 +185,9 @@ function Editor({ data, params, setParams, highlight }: { data: AssumptionsRespo
                           {gaps.toLocaleString('en-US')} earn no value
                         </Badge>
                       ) : (
-                        <span className="muted">{gaps.toLocaleString('en-US')}</span>
+                        <span className="subtle" title={gaps > 0 ? `${gaps.toLocaleString('en-US')} runs without a baseline of their own use this value` : undefined}>
+                          —
+                        </span>
                       )}
                     </td>
                     <td className="num">
@@ -244,7 +250,7 @@ function Editor({ data, params, setParams, highlight }: { data: AssumptionsRespo
                   invalid={issues.has(k)}
                   onChange={(v) => setScalar(k, v)}
                 />
-                {issues.get(k) && <span className="field__error">{issues.get(k)}</span>}
+                {issues.get(k) ? <span className="field__error">{issues.get(k)}</span> : <span className="field__hint">{m.help}</span>}
               </div>
             );
           })}
@@ -404,6 +410,7 @@ export function AssumptionsPage() {
   return (
     <div className="page">
       <PageHeader
+        docTitle={`ROI assumptions · ${ws.name}`}
         crumbs={[
           { label: 'Overview', to: '/' },
           { label: ws.name, to: `/w/${ws.slug}` },

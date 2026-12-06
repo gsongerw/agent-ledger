@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight } from 'lucide-react';
@@ -95,12 +95,43 @@ function DetailsStep({ onCreated }: { onCreated: (d: Dataset) => void }) {
   );
 }
 
+/** Deletes scheduled for datasets whose flow was left; cancelled if the page mounts again (e.g. React StrictMode). */
+const pendingCleanup = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * The dataset is created at the first step so the upload can be checked against it. If the
+ * flow is left before anything is imported, the empty dataset is deleted again.
+ */
+function useDeleteIfAbandoned(id: string) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (!id) return;
+    const t = pendingCleanup.get(id);
+    if (t) clearTimeout(t);
+    pendingCleanup.delete(id);
+    return () => {
+      pendingCleanup.set(
+        id,
+        setTimeout(() => {
+          pendingCleanup.delete(id);
+          void api
+            .get<Dataset>(`/datasets/${id}`)
+            .then((d) => (d.record_count === 0 ? api.delete(`/datasets/${id}`) : null))
+            .then(() => Promise.all(ANALYSIS_KEYS.map((k) => qc.invalidateQueries({ queryKey: [...k] }))))
+            .catch(() => undefined);
+        }, 200),
+      );
+    };
+  }, [id, qc]);
+}
+
 /** Guided flow: name, workspace and kind → upload CSV (or template) → map → review → import. */
 export function AddDatasetPage() {
   const [sp, setSp] = useSearchParams();
   const id = sp.get('id') ?? '';
   const navigate = useNavigate();
   const dataset = useDataset(id);
+  useDeleteIfAbandoned(id);
   return (
     <div className="page">
       <PageHeader crumbs={[{ label: 'Datasets', to: '/datasets' }]} title="Add dataset" meta={<span>Bring your own agent logs or direct-task records and get the same analysis as the sample teams.</span>} />

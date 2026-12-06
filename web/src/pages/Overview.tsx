@@ -69,10 +69,10 @@ export function OverviewPage() {
     { key: 'roi', header: 'ROI', numeric: true, cell: (r) => ratio(r.totals.roi_ratio), sortValue: (r) => r.totals.roi_ratio, footer: total && ratio(total.roi_ratio) },
     { key: 'hours', header: 'Hours saved', numeric: true, cell: (r) => hours(r.totals.hours_saved), sortValue: (r) => r.totals.hours_saved, footer: total && hours(total.hours_saved) },
     { key: 'runs', header: 'Agent runs', numeric: true, cell: (r) => count(r.totals.runs), sortValue: (r) => r.totals.runs, footer: total && count(total.runs) },
-    { key: 'success', header: 'Success', numeric: true, cell: (r) => pct(r.totals.success_rate, 0), sortValue: (r) => r.totals.success_rate, footer: total && pct(total.success_rate, 0) },
+    { key: 'success', header: 'Success rate', numeric: true, cell: (r) => pct(r.totals.success_rate), sortValue: (r) => r.totals.success_rate, footer: total && pct(total.success_rate) },
     {
       key: 'share',
-      header: 'Usefulness share',
+      header: 'Runs in Useful categories',
       numeric: true,
       cell: (r) => pct(r.usefulness.share, 0),
       sortValue: (r) => r.usefulness.share,
@@ -112,21 +112,21 @@ export function OverviewPage() {
         </EmptyState>
       ) : (
         <>
+          <div className="toolbar" role="group" aria-label="Period">
+            <PeriodPicker preset={preset} period={period} onChange={setPreset} />
+          </div>
           <section className="headline" aria-label="Headline answer">
             {data && total ? (
               <p className="headline__text" data-testid="headline">
                 {overviewHeadline(total, data.usefulness, data.workspaces.filter((w) => w.totals.runs > 0).length, periodLabel)}
               </p>
             ) : (
-              <Skeleton height={28} width="80%" />
+              <Skeleton height={32} width="80%" />
             )}
-            <div className="headline__tools">
-              <PeriodPicker preset={preset} period={period} onChange={setPreset} />
-            </div>
           </section>
 
           <KpiStrip
-            items={buildKpis(total, data?.previous_totals, data?.usefulness, period, { preset, provenance: 'Each workspace is computed with its own ROI assumptions' })}
+            items={buildKpis(total, data?.previous_totals, data?.usefulness, period, { preset, provenance: 'Each workspace is computed with its own ROI assumptions', prevUsefulShare: data?.previous_usefulness_share, verdictsHref: '#savings' })}
             loading={q.isLoading}
           />
 
@@ -134,7 +134,7 @@ export function OverviewPage() {
             <div className="section__head">
               <div className="section__titles">
                 <h2>Which teams get the most from agents?</h2>
-                <p className="section__desc">Net value, ROI and how many agent runs fall in categories where the agent beats direct work. Select a row to open the workspace.</p>
+                <p className="section__desc">Net value, ROI and the share of agent runs in categories rated Useful. Select a row to open the workspace.</p>
               </div>
             </div>
             {q.isLoading || !data ? (
@@ -153,7 +153,11 @@ export function OverviewPage() {
             )}
           </section>
 
-          {data && <SavingsChart rows={data.comparison} showWorkspace stale={stale} onSelect={(r) => navigate(`/w/${r.workspace_slug}#usefulness`)} />}
+          {data && (
+            <div id="savings" className="anchor-target">
+              <SavingsChart rows={data.comparison} showWorkspace stale={stale} onSelect={(r) => navigate(`/w/${r.workspace_slug}#usefulness`)} />
+            </div>
+          )}
 
           {data && (
             <p className="caption subtle provenance">

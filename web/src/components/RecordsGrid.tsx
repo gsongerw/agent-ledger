@@ -10,19 +10,20 @@ import { Badge, Skeleton } from '../ui/display';
 import { useToast } from '../ui/overlay';
 import { count } from '../lib/format';
 
+// Sized so the first seven columns (through Input tokens) fit at 1280 px; the rest scroll.
 const WIDTHS: Record<string, number> = {
-  occurred_at: 168,
-  task_category: 190,
-  task_ref: 120,
-  actor: 170,
-  model: 180,
-  tokens_in: 132,
-  tokens_out: 140,
-  tokens_cached: 160,
-  duration_minutes: 140,
-  outcome: 112,
-  human_baseline_minutes: 180,
-  review_minutes: 140,
+  occurred_at: 146,
+  task_category: 170,
+  task_ref: 130,
+  actor: 150,
+  model: 160,
+  tokens_in: 110,
+  tokens_out: 116,
+  tokens_cached: 150,
+  duration_minutes: 124,
+  outcome: 96,
+  human_baseline_minutes: 152,
+  review_minutes: 100,
 };
 const SELECT_W = 40;
 

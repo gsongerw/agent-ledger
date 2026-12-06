@@ -936,27 +936,18 @@
 .page-lede {
   margin-top: -12px;
 }
-.headline {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  padding: 18px 20px;
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  border-radius: var(--radius-md);
-  background: var(--bg-subtle);
-}
 .headline__text {
   margin: 0;
-  font-size: 18px;
-  line-height: 1.45;
+  font-size: 22px;
+  line-height: 1.4;
   font-weight: 500;
+  letter-spacing: -0.01em;
   color: var(--text);
-  max-width: 900px;
+  max-width: 980px;
+  text-wrap: pretty;
 }
-.headline__tools {
-  flex: none;
+.anchor-target {
+  scroll-margin-top: 96px;
 }
 .question {
   display: flex;

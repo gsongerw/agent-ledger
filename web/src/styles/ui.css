@@ -840,6 +840,11 @@
   font-weight: 500;
   color: var(--text-secondary);
   height: 32px;
+  /* Headers may wrap so a table fits its container at 1280 px. */
+  white-space: normal;
+  line-height: 1.25;
+  padding-top: 6px;
+  padding-bottom: 6px;
 }
 .table tbody tr:last-child td {
   border-bottom: none;

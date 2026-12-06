@@ -175,7 +175,7 @@ export function BenchmarksPage() {
             </Answer>
             <ChartFrame
               title="Agent success by human task length"
-              description="Share of tasks completed successfully, by how long the task takes a skilled person. Success drops on long tasks: weigh partial credit and rework accordingly."
+              description="Share of tasks completed successfully, by how long the task takes a skilled person. Success drops on long tasks: set the value of partial results and rework minutes accordingly."
               height={280}
               legend={<Legend items={modelKeys.map((k, i) => ({ label: k, color: series[i % series.length]!, kind: 'line' as const }))} />}
               table={

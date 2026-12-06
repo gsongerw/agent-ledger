@@ -237,7 +237,7 @@ export function UploadWizard({ dataset, onDone, leadSteps = [] }: { dataset: Dat
           <section className="section">
             <div className="section__titles">
               <h2>First {Math.min(20, preview.row_count)} rows</h2>
-              <p className="section__desc">As they will be stored. Problem cells are highlighted.</p>
+              <p className="section__desc">Valid rows show the values as they will be stored (dates in UTC, numbers and outcomes cleaned up). Rows with errors show the file’s values, with the problem cells highlighted.</p>
             </div>
             <div className="table-wrap" style={{ maxHeight: 420 }}>
               <table className="table table--compact">
@@ -264,7 +264,8 @@ export function UploadWizard({ dataset, onDone, leadSteps = [] }: { dataset: Dat
                         .filter((f) => mapping[f.key])
                         .map((f) => {
                           const err = r.errors.find((e) => e.field === f.key);
-                          const v = r.raw[mapping[f.key]!] ?? '';
+                          const stored = r.stored?.[f.key];
+                          const v = r.stored ? (stored === null || stored === undefined ? '' : f.key === 'occurred_at' ? String(stored).slice(0, 16).replace('T', ' ') : String(stored)) : (r.raw[mapping[f.key]!] ?? '');
                           return (
                             <td key={f.key} className={err ? 'cell-error' : undefined} title={err?.message}>
                               {v || <span className="subtle">—</span>}

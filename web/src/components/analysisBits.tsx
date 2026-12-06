@@ -1,13 +1,11 @@
 import { Link } from 'react-router-dom';
-import { useState } from 'react';
 import { Wand2 } from 'lucide-react';
-import { relativeChange, type ComparisonRow, type GroupTotals, type Period, type Totals, type Trend, type TrendBucket, type Usefulness } from '@agent-ledger/engine';
+import { relativeChange, type ComparisonRow, type Verdict, type GroupTotals, type Period, type Totals, type Trend, type TrendBucket, type Usefulness } from '@agent-ledger/engine';
 import { count, fmtMonth, fmtMonthShort, hours, minutes, money, moneyFull, num, pct, plural, ratio } from '../lib/format';
 import { comparisonLabel, type PeriodPreset } from '../lib/period';
 import { Badge, DataTable, type Column, type KpiItem } from '../ui/display';
 import { CalcPopover, CalcRow, InfoTip } from '../ui/overlay';
 import { ChartFrame, HBarChart, Legend, TrendChart, useChartColors, type TrendPoint } from './charts/Charts';
-import { Button } from '../ui/controls';
 import { VERDICT_LABEL, VERDICT_RANK, VerdictChip } from '../lib/verdict';
 
 export interface KpiContext {
@@ -18,6 +16,10 @@ export interface KpiContext {
   recordsHref?: string | null;
   /** Records grid filtered to runs without a baseline. */
   issuesHref?: string | null;
+  /** Share of runs in Useful categories in the previous period. */
+  prevUsefulShare?: number | null;
+  /** Where the verdicts are explained (an in-page anchor). */
+  verdictsHref?: string;
 }
 
 function CalcFooter({ t, ctx }: { t: Totals; ctx: KpiContext }) {
@@ -123,7 +125,7 @@ export function buildKpis(t: Totals | null | undefined, prev: Totals | null | un
       value: pct(t?.success_rate),
       delta: t && prev && t.success_rate !== null && prev.success_rate !== null ? t.success_rate - prev.success_rate : null,
       deltaFormat: (v) => `${(v * 100).toFixed(1)} pts`,
-      help: 'Share of runs that succeeded. Partial results earn partial credit in value but do not count here.',
+      help: 'Share of runs that succeeded. Partial results earn part of their value (see ROI assumptions) but do not count here.',
       formula: 'successes / runs',
       caption,
       calc: t && (
@@ -136,12 +138,13 @@ export function buildKpis(t: Totals | null | undefined, prev: Totals | null | un
       ),
     },
     {
-      label: 'Usefulness share',
+      label: 'Runs in Useful categories',
       value: pct(u?.share, 0),
-      delta: undefined,
-      help: 'Share of agent runs in task categories where the agent beats doing the task directly in the software (verdict "Useful").',
+      delta: u && u.share !== null && ctx.prevUsefulShare !== undefined && ctx.prevUsefulShare !== null ? u.share - ctx.prevUsefulShare : null,
+      deltaFormat: (v) => `${(v * 100).toFixed(1)} pts`,
+      help: 'Share of agent runs in task categories rated Useful: the agent is cheaper per successful task than doing it directly and about as reliable.',
       formula: 'runs in Useful categories / all runs',
-      caption: u ? `${plural(u.categories_by_verdict.useful, 'useful category', 'useful categories')}` : caption,
+      caption,
       calc: u && (
         <>
           <CalcRow label="Runs in Useful categories" value={count(u.runs_by_verdict.useful)} />
@@ -149,8 +152,15 @@ export function buildKpis(t: Totals | null | undefined, prev: Totals | null | un
           <CalcRow label="Runs in Not useful categories" value={count(u.runs_by_verdict.not_useful)} sub />
           <CalcRow label="Runs with not enough data" value={count(u.runs_by_verdict.not_enough_data)} sub />
           <CalcRow label="Runs with no direct work to compare" value={count(u.runs_not_compared)} sub />
-          <CalcRow label={`Usefulness share (of ${count(u.total_runs)})`} value={pct(u.share)} total />
+          <CalcRow label={`Share of all ${count(u.total_runs)} runs`} value={pct(u.share)} total />
+          <CalcRow label="Useful categories" value={count(u.categories_by_verdict.useful)} sub />
+          {ctx.prevUsefulShare !== undefined && ctx.prevUsefulShare !== null && <CalcRow label="Previous period" value={pct(ctx.prevUsefulShare)} sub />}
           <p className="calc-pop__foot">A category is Useful when the agent is cheaper per successful task and its success rate is at most 5 points below doing the task directly.</p>
+          {ctx.verdictsHref && (
+            <a className="calc-pop__link" href={ctx.verdictsHref}>
+              See the verdict for each category
+            </a>
+          )}
         </>
       ),
     },
@@ -238,7 +248,7 @@ function GroupCalc({ r, href, keyHeader }: { r: GroupTotals; href: string | null
       <CalcRow label="− Token cost" value={moneyFull(r.token_cost_usd)} sub />
       <CalcRow label="− Review time" value={moneyFull(r.review_cost_usd)} sub />
       <CalcRow label="− Rework time" value={moneyFull(r.rework_cost_usd)} sub />
-      <CalcRow label="Net before platform" value={moneyFull(r.net_usd)} total />
+      <CalcRow label="Net, not counting platform cost" value={moneyFull(r.net_usd)} total />
       <p>
         {keyHeader} rows exclude platform cost, which is allocated only to the total. {count(r.runs)} runs
         {r.excluded_count > 0 ? `, ${plural(r.excluded_count, 'run')} excluded from value (no human baseline)` : ', none excluded'}.
@@ -276,7 +286,7 @@ function breakdownColumns(keyHeader: string, total: Totals | undefined, drill: (
     { key: 'value', header: 'Value', numeric: true, cell: (r) => moneyFull(r.value_usd), sortValue: (r) => r.value_usd, footer: total && moneyFull(total.value_usd) },
     {
       key: 'cost',
-      header: 'Variable cost',
+      header: 'Cost (excl. platform)',
       numeric: true,
       cell: (r) => moneyFull(r.cost_usd),
       sortValue: (r) => r.cost_usd,
@@ -284,7 +294,7 @@ function breakdownColumns(keyHeader: string, total: Totals | undefined, drill: (
     },
     {
       key: 'net',
-      header: 'Net before platform',
+      header: 'Net (excl. platform)',
       numeric: true,
       cell: (r) => <GroupCalc r={r} href={drill?.(r) ?? null} keyHeader={keyHeader} />,
       sortValue: (r) => r.net_usd,
@@ -294,7 +304,7 @@ function breakdownColumns(keyHeader: string, total: Totals | undefined, drill: (
     { key: 'hours', header: 'Hours saved', numeric: true, cell: (r) => hours(r.hours_saved), sortValue: (r) => r.hours_saved, footer: total && hours(total.hours_saved) },
     {
       key: 'cps',
-      header: 'Cost / success',
+      header: 'Cost per success',
       numeric: true,
       cell: (r) => money(r.cost_per_successful_task, { precise: true }),
       sortValue: (r) => r.cost_per_successful_task,
@@ -501,7 +511,7 @@ export function UsefulnessTable({
         initialSort={{ key: 'verdict', dir: 'asc' }}
       />
       <p className="caption subtle" data-testid="comparison-caveat">
-        Medians per task over the selected period. “Low sample” marks categories with fewer than 30 tasks on one side; “≈” marks savings where most agent runs have no human baseline.
+        Over the selected period. Cost per success is total cost ÷ successful tasks (the same figure as in “By task category”); human minutes are medians per task. “Low sample” marks categories with fewer than 30 tasks on one side; “≈” marks savings where most agent runs have no human baseline.
         {reviewFootnote ? ' ¹ Where a record has no review time, the workspace’s default review time is used.' : ''}
       </p>
     </div>
@@ -509,28 +519,53 @@ export function UsefulnessTable({
 }
 
 /** Ranked single-series chart: how much each successful task saves with an agent, per category. */
-export function SavingsChart({ rows, showWorkspace, stale, onSelect }: { rows: CompRow[]; showWorkspace?: boolean; stale?: boolean; onSelect?: (r: CompRow) => void }) {
-  const [all, setAll] = useState(false);
-  const ranked = rows.filter((r) => r.savings_per_success !== null).sort((a, b) => b.savings_per_success! - a.savings_per_success!);
-  const shown = all ? ranked : ranked.slice(0, 8);
-  const greyed = ranked.some((r) => r.low_sample || r.no_baseline);
+/**
+ * Saving per successful task by category, coloured and labelled by verdict.
+ * Useful categories come first, then the rest, each by saving; every category
+ * is shown and negative savings sit left of the zero line.
+ */
+export function SavingsChart({
+  rows,
+  showWorkspace,
+  stale,
+  onSelect,
+  reworkMinutes,
+}: {
+  rows: CompRow[];
+  showWorkspace?: boolean;
+  stale?: boolean;
+  onSelect?: (r: CompRow) => void;
+  /** The workspace's rework minutes per failed run, for the note (omit on the overview). */
+  reworkMinutes?: number;
+}) {
+  const colors = useChartColors();
+  const ranked = rows
+    .filter((r) => r.savings_per_success !== null)
+    .sort((a, b) => (a.verdict === 'useful' ? 0 : 1) - (b.verdict === 'useful' ? 0 : 1) || b.savings_per_success! - a.savings_per_success!);
+  const style: Record<Verdict, { fill: string; chip: { fg: string; bg: string; border: string } }> = {
+    useful: { fill: colors.value, chip: { fg: colors.positive, bg: colors.positiveSubtle, border: colors.positiveSubtle } },
+    marginal: { fill: colors.marginal, chip: { fg: colors.warning, bg: colors.warningSubtle, border: colors.warningSubtle } },
+    not_useful: { fill: colors.negative, chip: { fg: colors.negative, bg: colors.negativeSubtle, border: colors.negativeSubtle } },
+    not_enough_data: { fill: colors.muted, chip: { fg: colors.textMuted, bg: colors.surface, border: colors.border } },
+  };
+  const rework = reworkMinutes !== undefined ? `${minutes(reworkMinutes)} of rework` : 'the workspace’s “rework per failure” minutes';
   return (
     <ChartFrame
       title="How much does each successful task save with an agent?"
       description={
         <>
-          Direct cost per successful task minus agent cost per successful task, by category{showWorkspace ? ' across all workspaces' : ''}.
-          {greyed ? ' Grey bars have a low sample or no human baseline, so treat them as indicative.' : ''}
+          Direct cost per successful task minus agent cost per successful task, by category{showWorkspace ? ' across all workspaces' : ''}, coloured by verdict.
+          Savings already include token, review and rework cost (each failed run adds {rework}); a category is only Useful if its success rate also holds up.
         </>
       }
-      height={Math.max(120, shown.length * 34)}
+      height={Math.max(120, ranked.length * 30)}
       stale={stale}
-      actions={
-        ranked.length > 8 && (
-          <Button variant="ghost" size="sm" onClick={() => setAll((v) => !v)}>
-            {all ? 'Show top 8' : `Show all ${ranked.length}`}
-          </Button>
-        )
+      legend={
+        <Legend
+          items={(['useful', 'marginal', 'not_useful', 'not_enough_data'] as Verdict[])
+            .filter((v) => ranked.some((r) => r.verdict === v))
+            .map((v) => ({ label: VERDICT_LABEL[v], color: style[v].fill }))}
+        />
       }
       table={
         <DataTable
@@ -540,10 +575,10 @@ export function SavingsChart({ rows, showWorkspace, stale, onSelect }: { rows: C
           columns={[
             { key: 'c', header: 'Task category', cell: (r) => r.task_category },
             ...(showWorkspace ? [{ key: 'w', header: 'Workspace', cell: (r: CompRow) => r.workspace_name }] : []),
+            { key: 'v', header: 'Verdict', cell: (r) => <VerdictChip verdict={r.verdict} /> },
             { key: 'a', header: 'Agent $/success', numeric: true, cell: (r) => moneyPerTask(r.agent_cost_per_success) },
             { key: 'd', header: 'Direct $/success', numeric: true, cell: (r) => moneyPerTask(r.direct_cost_per_success) },
             { key: 's', header: 'Saving', numeric: true, cell: (r) => `${r.no_baseline ? '≈ ' : ''}${moneyPerTask(r.savings_per_success)}` },
-            { key: 'v', header: 'Verdict', cell: (r) => <VerdictChip verdict={r.verdict} /> },
           ]}
         />
       }
@@ -552,26 +587,28 @@ export function SavingsChart({ rows, showWorkspace, stale, onSelect }: { rows: C
         <p className="muted">No category has both agent runs and direct tasks in this period.</p>
       ) : (
         <HBarChart
-          data={shown.map((r) => {
+          labelWidth={showWorkspace ? 200 : 180}
+          data={ranked.map((r) => {
             const x = cheaperText(r);
             return {
               label: r.task_category,
               value: r.savings_per_success,
-              muted: r.low_sample || r.no_baseline,
+              fill: style[r.verdict].fill,
+              chip: { text: VERDICT_LABEL[r.verdict], ...style[r.verdict].chip },
               display: `${r.no_baseline ? '≈ ' : ''}${moneyPerTask(r.savings_per_success)}${x ? ` · ${x}` : ''}`,
               tooltip: [
                 ...(showWorkspace && r.workspace_name ? [{ label: 'Workspace', value: r.workspace_name }] : []),
                 { label: 'Agent $/success', value: moneyPerTask(r.agent_cost_per_success) },
                 { label: 'Direct $/success', value: moneyPerTask(r.direct_cost_per_success) },
+                { label: 'Success rate', value: `${pct(r.agent_success_rate, 0)} vs ${pct(r.direct_success_rate, 0)}` },
                 { label: 'Verdict', value: VERDICT_LABEL[r.verdict] },
-                ...(r.low_sample ? [{ label: 'Note', value: 'Low sample' }] : []),
-                ...(r.no_baseline ? [{ label: 'Note', value: 'No human baseline' }] : []),
+                { label: 'Why', value: r.verdict_reason },
               ],
             };
           })}
           format={(v) => moneyPerTask(v)}
           tooltipLabel="Saving per success"
-          onSelect={onSelect ? (i) => onSelect(shown[i]!) : undefined}
+          onSelect={onSelect ? (i) => onSelect(ranked[i]!) : undefined}
         />
       )}
     </ChartFrame>

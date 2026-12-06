@@ -73,6 +73,7 @@
   --chart-cost: #e07b39;
   --chart-grid: #e4e5e9;
   --chart-muted: #c9ccd3;
+  --chart-marginal: #d39b2a;
   --chart-axis: #737885;
 }
 
@@ -110,6 +111,7 @@
   --chart-cost: #d97a3c;
   --chart-grid: #2a2c31;
   --chart-muted: #4a4d55;
+  --chart-marginal: #e0a23a;
   --chart-axis: #8b909c;
   color-scheme: dark;
 }
@@ -149,6 +151,7 @@
     --chart-cost: #d97a3c;
     --chart-grid: #2a2c31;
     --chart-muted: #4a4d55;
+    --chart-marginal: #e0a23a;
     --chart-axis: #8b909c;
     color-scheme: dark;
   }

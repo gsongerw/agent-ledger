@@ -31,6 +31,14 @@ export interface ChartColors {
   cost: string;
   negative: string;
   muted: string;
+  marginal: string;
+  positive: string;
+  positiveSubtle: string;
+  warning: string;
+  warningSubtle: string;
+  negativeSubtle: string;
+  border: string;
+  textMuted: string;
   grid: string;
   axis: string;
   surface: string;
@@ -54,6 +62,14 @@ export function useChartColors(): ChartColors {
       cost: g('--chart-cost', '#e07b39'),
       negative: g('--negative', '#c2332f'),
       muted: g('--chart-muted', '#c9ccd3'),
+      marginal: g('--chart-marginal', '#d39b2a'),
+      positive: g('--positive', '#1a7f4b'),
+      positiveSubtle: g('--positive-subtle', '#e7f5ee'),
+      warning: g('--warning', '#a15c00'),
+      warningSubtle: g('--warning-subtle', '#fdf3e3'),
+      negativeSubtle: g('--negative-subtle', '#fceceb'),
+      border: g('--border', '#e4e5e9'),
+      textMuted: g('--text-secondary', '#5b5f6b'),
       grid: g('--chart-grid', '#e4e5e9'),
       axis: g('--chart-axis', '#737885'),
       surface: g('--bg', '#ffffff'),
@@ -324,6 +340,35 @@ export interface HBarDatum {
   muted?: boolean;
   /** Extra lines for the tooltip. */
   tooltip?: TooltipRow[];
+  /** Bar colour override (e.g. by verdict). */
+  fill?: string;
+  /** A small chip drawn between the label and the bar (e.g. the verdict). */
+  chip?: { text: string; fg: string; bg: string; border: string };
+}
+
+const CHIP_W = 104;
+
+/** Y-axis tick: the category label, then an optional chip next to the bar. */
+function HBarTick(props: { x?: number; y?: number; payload?: { value: number }; rows: HBarDatum[]; color: string }) {
+  const { x = 0, y = 0, payload, rows, color } = props;
+  const d = payload ? rows[payload.value] : undefined;
+  if (!d) return null;
+  const chipX = x - CHIP_W - 4;
+  return (
+    <g>
+      <text x={d.chip ? chipX - 8 : x - 4} y={y} dy={4} textAnchor="end" fill={color} fontSize={12}>
+        {d.label}
+      </text>
+      {d.chip && (
+        <g>
+          <rect x={chipX} y={y - 9} width={CHIP_W} height={18} rx={4} fill={d.chip.bg} stroke={d.chip.border} />
+          <text x={chipX + CHIP_W / 2} y={y} dy={4} textAnchor="middle" fill={d.chip.fg} fontSize={11} fontWeight={500}>
+            {d.chip.text}
+          </text>
+        </g>
+      )}
+    </g>
+  );
 }
 
 /**
@@ -350,13 +395,26 @@ export function HBarChart({
   const fill = color ?? colors.c1;
   const rows = data.map((d, i) => ({ ...d, v: d.value ?? 0, i }));
   const hasNeg = rows.some((r) => r.v < 0);
-  const barColor = (r: (typeof rows)[number]) => (r.muted ? colors.muted : r.v < 0 ? colors.cost : fill);
+  const hasChip = rows.some((r) => r.chip);
+  const barColor = (r: (typeof rows)[number]) => r.fill ?? (r.muted ? colors.muted : r.v < 0 ? colors.cost : fill);
+  // Leave room left of the zero line for negative bars and their labels.
+  const max = Math.max(0, ...rows.map((r) => r.v));
+  const min = Math.min(0, ...rows.map((r) => r.v));
+  const domain: [number, number] = hasNeg ? [min, max] : [0, max || 1];
   return (
     <ResponsiveContainer width="100%" height="100%">
       <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 150, bottom: 0, left: 0 }} barCategoryGap={8}>
         <CartesianGrid horizontal={false} vertical={false} />
-        <XAxis type="number" hide domain={hasNeg ? ['dataMin', 'dataMax'] : [0, 'dataMax']} />
-        <YAxis type="category" dataKey="i" width={labelWidth} tickLine={false} axisLine={false} interval={0} tick={{ fill: colors.text, fontSize: 12 }} tickFormatter={(i: number) => rows[i]?.label ?? ''} />
+        <XAxis type="number" hide domain={domain} allowDataOverflow />
+        <YAxis
+          type="category"
+          dataKey="i"
+          width={labelWidth + (hasChip ? CHIP_W + 8 : 0)}
+          tickLine={false}
+          axisLine={false}
+          interval={0}
+          tick={<HBarTick rows={rows} color={colors.text} />}
+        />
         {hasNeg && <ReferenceLine x={0} stroke={colors.axis} />}
         <RTooltip
           cursor={{ fill: colors.grid, opacity: 0.5 }}
@@ -382,13 +440,14 @@ export function HBarChart({
             content={(props) => {
               const { x = 0, y = 0, width = 0, height = 0, index = 0 } = props as { x: number; y: number; width: number; height: number; index: number };
               const r = rows[index]!;
-              const end = r.v < 0 ? Math.min(x, x + width) - 6 : Math.max(x, x + width) + 6;
+              // Labels sit right of the bar end, or right of the zero line for negative bars.
+              const end = Math.max(x, x + width) + 6;
               return (
                 <text
                   x={end}
                   y={y + height / 2}
                   dy={4}
-                  textAnchor={r.v < 0 ? 'end' : 'start'}
+                  textAnchor="start"
                   fill={r.muted ? colors.axis : colors.text}
                   fontSize={12}
                   fontWeight={r.muted ? 400 : 500}

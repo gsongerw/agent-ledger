@@ -5,17 +5,16 @@ import { Check, ChevronDown } from 'lucide-react';
 export interface ComboOption {
   value: string;
   label: string;
-  /** Right-aligned secondary text (a count, an email). */
+  /** Right-aligned secondary text (e.g. a record count). */
   meta?: string;
-  /** Extra words to match when filtering (an email for a person). */
+  /** Extra words to match when filtering. */
   keywords?: string;
 }
 
 /**
  * Text input with a filtered list of suggestions (WAI-ARIA combobox pattern).
  * With `freeText`, whatever is typed is a valid value (new categories); otherwise
- * only listed options are accepted. `extraOption` adds a trailing action such as
- * "Invite new@example.com" for the current text.
+ * only listed options are accepted.
  */
 export function Combobox({
   value,
@@ -29,7 +28,6 @@ export function Combobox({
   width,
   size,
   autoFocus,
-  extraOption,
   onKeyDown,
   onBlur,
   emptyText = 'No matches',
@@ -46,7 +44,6 @@ export function Combobox({
   width?: number | string;
   size?: 'sm' | 'md';
   autoFocus?: boolean;
-  extraOption?: (query: string) => { label: ReactNode; value: string } | null;
   onKeyDown?: (e: KeyboardEvent<HTMLInputElement>, open: boolean) => void;
   onBlur?: () => void;
   emptyText?: string;
@@ -69,8 +66,7 @@ export function Combobox({
     () => (query ? options.filter((o) => `${o.label} ${o.value} ${o.keywords ?? ''}`.toLowerCase().includes(query)) : options).slice(0, 50),
     [options, query],
   );
-  const extra = extraOption?.(text.trim()) ?? null;
-  const items: { value: string; label: ReactNode; meta?: string }[] = [...filtered, ...(extra ? [extra] : [])];
+  const items: { value: string; label: ReactNode; meta?: string }[] = filtered;
   useEffect(() => setActiveIdx(0), [query]);
 
   const choose = (v: string) => {

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronRight } from 'lucide-react';
@@ -13,13 +14,20 @@ export function PageHeader({
   titleAddon,
   actions,
   meta,
+  docTitle,
 }: {
+  /** Browser tab title; defaults to the title when it is plain text. */
+  docTitle?: string;
   crumbs?: Crumb[];
   title: ReactNode;
   titleAddon?: ReactNode;
   actions?: ReactNode;
   meta?: ReactNode;
 }) {
+  const tab = docTitle ?? (typeof title === 'string' ? title : null);
+  useEffect(() => {
+    if (tab) document.title = `${tab} · Agent Ledger`;
+  }, [tab]);
   return (
     <header className="page-header">
       {crumbs && crumbs.length > 0 && (
