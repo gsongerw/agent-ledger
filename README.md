@@ -1,10 +1,18 @@
 # Agent Ledger
 
-Agent Ledger is a self-hostable platform for measuring the ROI of AI agents. It compares agent runs with people doing the same work directly in software. Each team keeps its own datasets, its own versioned ROI model with draft/approve governance, and a full audit trail.
+Agent Ledger is a small demo app that answers one question: **are AI agents worth it?** It compares agent runs with people doing the same work directly in software, and answers five questions per team:
 
-The seed data is a fictional org, **Example Corp**. Every seeded dataset is labelled as sample data.
+1. **ROI**: what do agents return after token, review and rework costs?
+2. **Usage**: how much are agents used, and is it growing?
+3. **Reliability**: how often do agent runs succeed?
+4. **Usefulness vs direct**: per task category, is the agent better than doing the task directly?
+5. **Benchmarks**: what do public datasets say about agents versus direct work?
 
-## 5-minute quickstart
+The data is a fictional org, **Example Corp**, with four workspaces (Customer Support, Engineering Productivity, Finance Operations, HR Service Delivery). Every seeded dataset is labelled as sample data, and the Activity log is a labelled sample log.
+
+There is no sign-in: you are automatically signed in as **Avery Chen (Admin)**. Run it locally; do not expose it to a network you don't trust.
+
+## Quickstart
 
 ### Option A: Docker Compose
 
@@ -12,15 +20,7 @@ The seed data is a fictional org, **Example Corp**. Every seeded dataset is labe
 docker compose up --build
 ```
 
-Open http://localhost:3000. The `app` container:
-
-1. applies the migrations;
-2. seeds Example Corp if the database is empty;
-3. serves the API and the built web app on port 3000.
-
-Postgres 16 runs in the `db` service and keeps its data in the `pgdata` volume.
-
-The compose file runs a production build in **demo mode**: it sets `ALLOW_DEV_AUTH_IN_PRODUCTION=true` so the persona picker works, and every page shows a "Demo sign-in enabled" banner. Before you share the instance with anyone, set `AUTH_MODE=header`, a long random `SESSION_SECRET` and `ALLOW_DEV_AUTH_IN_PRODUCTION=false` (in your shell or in an `.env` file).
+Open http://localhost:3000. The `app` container applies the migrations, seeds Example Corp if the database is empty, and serves the API and the built web app on port 3000 (published on localhost only). Postgres 16 runs in the `db` service and keeps its data in the `pgdata` volume.
 
 ### Option B: Local development
 
@@ -34,150 +34,87 @@ pnpm db:seed                    # idempotent; `pnpm db:seed --reset` wipes and r
 pnpm dev                        # API on :3000, web on :5173 (Vite proxies /api to :3000)
 ```
 
-Open http://localhost:5173. The health check is `GET http://localhost:3000/api/v1/healthz`.
+Open http://localhost:5173. The health check is `GET http://localhost:3000/api/v1/healthz`. For a production-style run without Docker, use `pnpm build && pnpm start`, which serves everything on :3000.
 
-For a production-style run without Docker, use `pnpm build && pnpm start`. This serves everything on :3000.
+## What's in the app
 
-### Signing in
-
-In `AUTH_MODE=dev`, `/login` is a persona picker that is clearly labelled as development mode.
-
-| Persona | Role |
+| Page | What it shows |
 |---|---|
-| Avery Chen | Org admin: every workspace, users, org defaults, audit log |
-| Jordan Patel | Admin of HR Service Delivery, editor in Customer Support |
-| Sam Rivera | Editor in Finance Operations |
-| Morgan Lee | Viewer everywhere (exec) |
-| Riley Brooks | Admin of Engineering Productivity |
+| Overview | A one-sentence answer, six KPIs (net value, ROI, hours saved, agent runs, success rate, usefulness share), a team table with category verdicts and a ranked "saving per successful task" chart. |
+| Workspace | The four questions for one team, each with a generated one-sentence answer, the verdict table and the savings chart. |
+| ROI assumptions | One editable set of assumptions per workspace (baselines, review/rework minutes, partial credit, platform cost, labour rates, token prices), inheriting org defaults, with a live preview. Save applies immediately. |
+| Datasets / Add dataset | Every dataset, and a guided flow: name, workspace and kind → upload a CSV (or start from the template) → map columns → review errors and warnings → import. |
+| Dataset | Records grid with inline editing, add, delete with undo, issue filters and CSV export. |
+| Benchmarks | Anthropic Economic Index, METR task length and Exgentic agent traces, each with its source link. |
+| Activity | The sample log, plus the changes you make in this session (kept in memory). |
 
-## Architecture
+### Usefulness verdicts
 
-```mermaid
-flowchart LR
-  subgraph Browser
-    W[web: React 18 + Vite<br/>React Router, TanStack Query, Radix]
-  end
-  E[(packages/engine<br/>pure TS ROI engine)]
-  subgraph Server["server: Fastify + Zod"]
-    A[auth: dev / header] --> R[REST /api/v1<br/>RBAC per workspace]
-    R --> AU[transactional audit log]
-  end
-  DB[(PostgreSQL 16<br/>Drizzle migrations)]
-  S[seed: reference.json +<br/>deterministic generator]
+For each task category the agent's cost per successful task is compared with doing the task directly:
 
-  W -- "/api/v1 (cookie session)" --> A
-  W -. "live what-if preview" .-> E
-  R -- "authoritative analysis" --> E
-  R --> DB
-  AU --> DB
-  S --> DB
-```
+- **Useful**: the agent is cheaper per success and its success rate is at most 5 points below direct.
+- **Marginal**: cheaper, but more than 5 points less successful, or it saves less than 20% of the cost.
+- **Not useful**: the agent costs the same or more per success.
+- **Not enough data**: fewer than 30 tasks on either side, or most agent runs have no human baseline.
 
-| Path | What lives there |
-|---|---|
-| `packages/engine/` | Pure ROI functions with no dependencies, unit-tested with Vitest. The server uses them for authoritative numbers; the web app uses them for the live preview while you edit a draft model. See [packages/engine/README.md](packages/engine/README.md). |
-| `server/` | Fastify API: Drizzle schema and committed migrations (`server/drizzle/`), Zod validation, RBAC, an audit event written in the same transaction as every mutation, CSV upload/export. Integration tests run against `ledger_test`. In production it also serves `web/dist` with an SPA fallback. |
-| `web/` | The 10 pages: overview, analysis, datasets, dataset detail, ROI model, members, activity, benchmarks, plus the admin pages for users, org defaults and the audit log. |
-| `seed/` | `reference.json` (public benchmark data) and the deterministic sample-data generator. |
-| `e2e/` | Playwright suite (A4–A11) and the screenshot script. |
-| `docs/` | `SPEC.md` (product and API contract) and `DESIGN.md` (design system). |
-
-### Configuration
-
-All configuration is through environment variables; see [.env.example](.env.example).
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `DATABASE_URL` | `postgres://ledger:ledger@localhost:5432/ledger` | Postgres connection |
-| `PORT` | `3000` | API (and production web) port |
-| `AUTH_MODE` | `dev` | `dev` persona picker, or `header` for SSO |
-| `AUTH_HEADER` | `x-forwarded-email` | Header carrying the signed-in email in header mode |
-| `SESSION_SECRET` | dev-only value | Signs session cookies. In production the server refuses to start with a default or short (< 16 chars) secret. |
-| `SESSION_MAX_AGE_HOURS` | `168` | Server-side session lifetime; logout revokes the session immediately |
-| `ALLOWED_EMAIL_DOMAINS` | empty (any) | Header mode: comma-separated domains allowed to sign in |
-| `TRUST_PROXY` | `false` | Honour `X-Forwarded-Host`/`-Proto`/`-For` (set `true` only behind your proxy) |
-| `ALLOW_DEV_AUTH_IN_PRODUCTION` | `false` | Explicit opt-in to dev sign-in or a default secret under `NODE_ENV=production` (demo only; shows a banner) |
-| `COOKIE_SECURE` | `false` | Set `true` behind HTTPS |
-| `SEED_ANCHOR_DATE` | today (UTC) | Last day of generated sample activity |
-
-## Connecting SSO (header mode)
-
-Agent Ledger does not implement OAuth itself. Put it behind an authenticating reverse proxy, such as oauth2-proxy, Google IAP or Cloudflare Access, that sets the user's email in a header.
-
-```bash
-AUTH_MODE=header
-AUTH_HEADER=x-forwarded-email   # or whatever your proxy sends, e.g. x-auth-request-email
-COOKIE_SECURE=true
-SESSION_SECRET=<long random string>
-```
-
-On a request that carries the header, the server either finds the user by email or creates one. A new user is a viewer of nothing until a workspace admin adds them on the **Members** page, or an org admin promotes them on **Admin → Users**. The persona picker and `/auth/dev-login` are disabled in this mode.
-
-**Make sure only the proxy can reach the app.** Anyone who can send requests to it directly could set the header themselves. Only the first value of the header is used, it must be a valid email address, and with `ALLOWED_EMAIL_DOMAINS` set it must be in one of those domains.
-
-### Security model
-
-- Sessions live in the database; the cookie only carries a signed session id. Logout revokes it and sessions expire after `SESSION_MAX_AGE_HOURS`.
-- Unsafe API requests must come from the app's own origin (`Origin` header or `Sec-Fetch-Site: same-origin`), which blocks cross-site request forgery. Behind a proxy that rewrites the host, set `TRUST_PROXY=true`.
-- Model approvals follow a four-eyes rule: nobody who created or edited a draft can approve it, except org admins. Approvals need a note and are serialized with row locks, so two admins cannot approve conflicting versions at once.
-- CSV exports neutralize spreadsheet formulas (`=`, `+`, `-`, `@` at the start of a cell get a `'` prefix) and imports undo that, so exports round-trip.
-
-Authorization is always enforced server-side. The UI only hides controls that the server would reject.
-
-## Adding a dataset
-
-1. Open a workspace, go to **Datasets → New dataset**, and choose a kind:
-   - `agent_runs`: what the agent did;
-   - `direct_tasks`: people doing the same work directly.
-2. On the **Upload** tab, drop a CSV. Headers don't need to match the standard names, because the mapping step proposes a column for every field and you can change any of them. Unmapped columns are kept as extra data.
-3. Select **Review rows**. Rows that fail validation (bad dates, unknown outcomes, negative numbers, missing required fields) are listed with the reason. Then import the valid rows, either appending to the data or replacing it.
-4. Edit cells inline in the **Records** grid, add or delete rows (deletes can be undone from the toast), or use **Export CSV**. An exported file re-imports cleanly.
-
-Standard fields:
-
-- `agent_runs`: `occurred_at`, `task_category`, `model` and `tokens_in`/`tokens_out` are required. `tokens_cached`, `duration_minutes`, `human_baseline_minutes` and `review_minutes` are optional. `outcome` is required and must be `success`, `partial` or `failed`.
-- `direct_tasks`: `occurred_at`, `task_category` and `duration_minutes` are required. Everything else is optional.
+The **usefulness share** is the share of agent runs that fall in Useful categories.
 
 ## How ROI is computed
 
-A workspace's **approved** ROI model version supplies labour rates, token prices, category baselines, review and rework minutes, partial credit, platform cost and an adoption multiplier. Anything the version doesn't set is inherited from the org defaults.
-
-Then, for each agent run:
+A workspace's ROI assumptions supply labour rates, token prices, category baselines, review and rework minutes, partial credit and platform cost. Anything it doesn't set is inherited from the org defaults. For each agent run:
 
 - **value** is the outcome credit × human baseline minutes × the loaded hourly rate;
 - **cost** is token cost + human review time + rework time on failures;
 - **net** is value − cost, and **ROI** is value ÷ cost.
 
-Platform cost is allocated per month of the selected period. Runs without a baseline, and models without a price, are flagged rather than silently guessed.
+Platform cost is allocated per month of the selected period. Runs without a baseline, and models without a price, are flagged rather than silently guessed. The formulas are in [packages/engine/README.md](packages/engine/README.md), and the spec is in [docs/SPEC.md](docs/SPEC.md).
 
-Drafts can be previewed live and diffed against the approved version. A workspace admin approves a draft; an author cannot approve their own draft unless they are an org admin. Scenarios layer what-if overrides on top of a version.
+## Adding a dataset
 
-The full formulas are in [packages/engine/README.md](packages/engine/README.md), and the spec is in [docs/SPEC.md §5](docs/SPEC.md).
+Select **Add dataset** (top of the sidebar). Headers don't need to match the standard names: the mapping step proposes a column for every field. Unmapped columns are kept as extra data. Rows that fail validation are listed with the reason; warnings (unpriced models, categories without a baseline) link to the ROI assumptions.
+
+- `agent_runs`: `occurred_at`, `task_category`, `model`, `tokens_in`, `tokens_out` and `outcome` (`success`, `partial` or `failed`) are required; `task_ref`, `actor`, `tokens_cached`, `duration_minutes`, `human_baseline_minutes` and `review_minutes` are optional.
+- `direct_tasks`: `occurred_at`, `task_category` and `duration_minutes` are required.
+
+CSV exports neutralize spreadsheet formulas and imports undo that, so exports round-trip.
+
+## Architecture
+
+| Path | What lives there |
+|---|---|
+| `packages/engine/` | Pure ROI and verdict functions with no dependencies, unit-tested with Vitest. The server uses them for the numbers; the web app uses them for the live preview. |
+| `server/` | Fastify API with Drizzle migrations (`server/drizzle/`), Zod validation and CSV upload/export. Integration tests run against `ledger_test`. In production it also serves `web/dist`. |
+| `web/` | React 18 + Vite, React Router, TanStack Query, Radix and Recharts. Desktop layout (1280 px and up). |
+| `seed/` | `reference.json` (public benchmark data) and the deterministic sample-data generator. |
+| `e2e/` | Playwright smoke suite and the screenshot script. |
+| `docs/` | `SPEC.md` (product spec) and `DESIGN.md` (design system). |
+
+### Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_URL` | `postgres://ledger:ledger@localhost:5432/ledger` | Postgres connection |
+| `PORT` | `3000` | API (and production web) port |
+| `HOST` | `127.0.0.1` | Listen address (the Docker image sets `0.0.0.0`) |
+| `SEED_ANCHOR_DATE` | today (UTC) | Last day of generated sample activity |
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `pnpm dev` | API (tsx watch, :3000) and web (Vite, :5173) |
-| `pnpm build` / `pnpm start` | Builds web and the bundled server / serves both on :3000 |
+| `pnpm build` / `pnpm start` | Builds web and the server / serves both on :3000 |
 | `pnpm typecheck` / `pnpm lint` | TypeScript in every package / ESLint |
 | `pnpm test` | Engine unit tests, then server integration tests (needs `ledger_test`; `TEST_DATABASE_URL` overrides it) |
 | `pnpm test:coverage` | Engine tests with V8 coverage |
 | `pnpm db:migrate` / `pnpm db:seed [--reset]` | Applies migrations / seeds sample data |
-| `pnpm e2e` | Playwright A4–A11 suite (see below) |
-| `pnpm screenshots` | Every page at 1440×900, 1024×768 and 390×844, saved to `e2e/screenshots/` |
+| `pnpm --filter @agent-ledger/seed verdicts` | Prints the usefulness verdict per workspace and category |
+| `pnpm e2e` | Playwright smoke suite (pages, numbers, Add dataset, assumptions, benchmarks) |
+| `pnpm screenshots` | Every page at 1440×900 and 1280×800, saved to `e2e/screenshots/` |
 
-`pnpm e2e` and `pnpm screenshots` run their own environment: they build the web app, create and reset a separate `ledger_e2e` database, and start a server on :3100.
+`pnpm e2e` and `pnpm screenshots` build the web app, reset a separate `ledger_e2e` database and start a server on :3100. Set `E2E_BASE_URL` to point them at an already running app instead (the smoke suite changes data), and `CHROMIUM_PATH` to use a specific Chromium build.
 
-- Set `E2E_DATABASE_URL` to use a different database.
-- Set `E2E_BASE_URL=http://localhost:5173` to point the tests at an already running dev server. Note that the tests mutate data.
-- Set `CHROMIUM_PATH` to use a specific Chromium build.
+## Known limitations
 
-Run the suite headless with `--trace off`, which is the default in the scripts. Spec files run serially in name order, because the activity checks (`a10`) verify the mutations made by `a07`–`a09`.
-
-## Known limitations (v1)
-
-- CSV upload previews are staged in server memory. Run a single server instance, or use sticky sessions.
-- A model version reads the **current** org defaults for anything it doesn't override. Publishing new org defaults therefore changes the numbers of versions that inherit them. Every publish is versioned and audited.
-- Viewers and editors see a workspace activity feed of model-version and dataset events only; the full log is for workspace admins, and the organization audit log for org admins.
-- Approval requests appear in the app (Overview banner, sidebar count); there are no email notifications.
+- CSV upload previews and session activity are kept in server memory; run a single server instance.
+- Org defaults can be changed through the API (`PUT /api/v1/org-defaults`) but have no editor in the UI.
