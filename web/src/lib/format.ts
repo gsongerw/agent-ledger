@@ -107,5 +107,4 @@ export function plural(n: number, word: string, pluralWord = `${word}s`): string
   return `${count(n)} ${n === 1 ? word : pluralWord}`;
 }
 
-export const ROLE_LABEL: Record<string, string> = { viewer: 'Viewer', editor: 'Editor', admin: 'Admin' };
 export const KIND_LABEL: Record<string, string> = { agent_runs: 'Agent runs', direct_tasks: 'Direct tasks' };

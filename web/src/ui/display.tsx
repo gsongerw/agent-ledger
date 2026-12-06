@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { AlertCircle, AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Check, CheckCircle2, Info, Lock, RotateCw } from 'lucide-react';
-import type { Change } from '@agent-ledger/engine';
+import { AlertCircle, AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Check, CheckCircle2, Info, RotateCw } from 'lucide-react';
 import { Button } from './controls';
 import { CalcPopover, InfoTip } from './overlay';
 
@@ -12,33 +11,6 @@ export function Badge({ tone = 'neutral', children, dot, title }: { tone?: Badge
       {dot && <span className="badge__dot" aria-hidden />}
       {children}
     </span>
-  );
-}
-
-const STATUS_TONE: Record<string, BadgeTone> = {
-  approved: 'positive',
-  draft: 'warning',
-  superseded: 'neutral',
-  awaiting: 'accent',
-};
-const STATUS_LABEL: Record<string, string> = {
-  approved: 'Approved',
-  draft: 'Draft',
-  superseded: 'Superseded',
-  awaiting: 'Awaiting approval',
-};
-export function StatusChip({ status }: { status: string }) {
-  return <Badge tone={STATUS_TONE[status] ?? 'neutral'}>{STATUS_LABEL[status] ?? status}</Badge>;
-}
-
-/** "Approved v3 · Base", "Draft v4", "No approved model" */
-export function ModelChip({ version, scenario }: { version: { version: number; status: string } | null; scenario?: string | null }) {
-  if (!version) return <Badge tone="outline">No approved model</Badge>;
-  return (
-    <Badge tone={STATUS_TONE[version.status] ?? 'neutral'}>
-      {STATUS_LABEL[version.status]} v{version.version}
-      {scenario !== undefined && ` · ${scenario ?? 'Base'}`}
-    </Badge>
   );
 }
 
@@ -132,14 +104,6 @@ export function ErrorState({ error, onRetry, title = 'Could not load this data' 
   );
 }
 
-export function NoPermission({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <EmptyState icon={<Lock className="empty__icon" aria-hidden />} title={title}>
-      {children}
-    </EmptyState>
-  );
-}
-
 // -------------------------------------------------------------------- Delta
 /** Change chip with arrow; `goodWhen` decides colour. */
 export function Delta({ value, goodWhen = 'up', format }: { value: number | null; goodWhen?: 'up' | 'down'; format?: (v: number) => string }) {
@@ -161,7 +125,8 @@ export function Delta({ value, goodWhen = 'up', format }: { value: number | null
 export interface KpiItem {
   label: string;
   value: string;
-  delta: number | null;
+  /** Change vs the previous period; leave undefined for KPIs that have no comparison. */
+  delta?: number | null;
   goodWhen?: 'up' | 'down';
   deltaFormat?: (v: number) => string;
   help: string;
@@ -177,8 +142,13 @@ export function KpiStrip({ items, loading }: { items: KpiItem[]; loading?: boole
       {items.map((k) => (
         <div className="kpi" key={k.label}>
           <div className="kpi__label">
-            <InfoTip label={k.label} text={k.help} formula={k.formula} />
-            {k.calc && !loading && <CalcPopover title={k.label}>{k.calc}</CalcPopover>}
+            {k.calc && !loading ? (
+              <CalcPopover title={k.label} triggerLabel={k.label} intro={k.help}>
+                {k.calc}
+              </CalcPopover>
+            ) : (
+              <InfoTip label={k.label} text={k.help} formula={k.formula} />
+            )}
           </div>
           <div className="kpi__value">{loading ? <Skeleton width={110} height={28} /> : k.value}</div>
           <div className="kpi__meta">
@@ -186,7 +156,7 @@ export function KpiStrip({ items, loading }: { items: KpiItem[]; loading?: boole
               <Skeleton width={120} height={12} />
             ) : (
               <>
-                <Delta value={k.delta} goodWhen={k.goodWhen} format={k.deltaFormat} />
+                {k.delta !== undefined && <Delta value={k.delta} goodWhen={k.goodWhen} format={k.deltaFormat} />}
                 <span>{k.caption}</span>
               </>
             )}
@@ -351,7 +321,7 @@ export function useScrollFade<E extends HTMLElement>() {
 // ----------------------------------------------------------------- Stepper
 export function Stepper({ steps, current }: { steps: string[]; current: number }) {
   return (
-    <ol className="stepper" aria-label="Upload steps">
+    <ol className="stepper" aria-label="Steps">
       {steps.map((s, i) => (
         <li key={s} className="stepper__item" data-state={i < current ? 'done' : i === current ? 'current' : 'todo'} aria-current={i === current ? 'step' : undefined}>
           <span className="stepper__num">{i < current ? <Check aria-hidden /> : i + 1}</span>
@@ -359,61 +329,5 @@ export function Stepper({ steps, current }: { steps: string[]; current: number }
         </li>
       ))}
     </ol>
-  );
-}
-
-// ---------------------------------------------------------------- DiffView
-export function formatValue(v: unknown): string {
-  if (v === undefined || v === null) return '—';
-  if (typeof v === 'number') return Number.isInteger(v) ? v.toLocaleString('en-US') : String(Math.round(v * 10000) / 10000);
-  if (typeof v === 'string') return v === '' ? '""' : v;
-  return JSON.stringify(v);
-}
-
-/** Before/after table with changed values highlighted. */
-export function DiffView({
-  changes,
-  beforeLabel = 'Before',
-  afterLabel = 'After',
-  pathLabel = (p: string) => p,
-}: {
-  changes: Change[];
-  beforeLabel?: string;
-  afterLabel?: string;
-  pathLabel?: (p: string) => ReactNode;
-}) {
-  if (changes.length === 0) return <p className="muted">No differences.</p>;
-  return (
-    <div className="table-wrap">
-      <table className="table table--compact">
-        <caption className="sr-only">Changes</caption>
-        <thead>
-          <tr>
-            <th scope="col">Field</th>
-            <th scope="col" className="num">
-              {beforeLabel}
-            </th>
-            <th scope="col" className="num">
-              {afterLabel}
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {changes.map((c) => (
-            <tr key={c.path}>
-              <td className="wrap">
-                <span className="diff-path">{pathLabel(c.path)}</span>
-              </td>
-              <td className="num wrap">
-                {c.kind === 'added' ? <span className="subtle">—</span> : <span className={c.kind === 'removed' ? 'diff-removed' : 'diff-before'}>{formatValue(c.before)}</span>}
-              </td>
-              <td className="num wrap">
-                {c.kind === 'removed' ? <span className="subtle">removed</span> : <span className={c.kind === 'added' ? 'diff-added' : 'diff-after'}>{formatValue(c.after)}</span>}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }

@@ -1,21 +1,5 @@
-import type {
-  Analysis,
-  ModelParams,
-  Period,
-  RoiParams,
-  ScenarioOverrides,
-  Totals,
-  DataWarning,
-  ComparisonRow,
-  AgentRunInput,
-  DirectTaskInput,
-  Change,
-  Trend,
-} from '@agent-ledger/engine';
+import type { Analysis, ModelParams, Period, RoiParams, Totals, DataWarning, ComparisonRow, AgentRunInput, DirectTaskInput, Trend, Usefulness } from '@agent-ledger/engine';
 
-export type OrgRole = 'admin' | 'member';
-export type WorkspaceRole = 'viewer' | 'editor' | 'admin';
-export type VersionStatus = 'draft' | 'approved' | 'superseded';
 export type DatasetKind = 'agent_runs' | 'direct_tasks';
 export type Outcome = 'success' | 'partial' | 'failed';
 
@@ -24,96 +8,65 @@ export interface Page<T> {
   next_cursor: string | null;
 }
 
+/** The demo's single, automatically signed-in admin. */
 export interface Me {
-  user: { id: string; email: string; name: string; org_role: OrgRole };
-  memberships: { workspace_id: string; slug: string; name: string; role: WorkspaceRole; archived: boolean }[];
-  auth_mode: 'dev' | 'header';
-  /** Production build with dev sign-in explicitly allowed: show the "Demo sign-in enabled" banner. */
-  demo_mode?: boolean;
+  user: { name: string; email: string; role: string };
+  org: { name: string };
 }
 
-export interface DevUser {
-  id: string;
-  email: string;
-  name: string;
-  org_role: OrgRole;
-  memberships: { workspace: string; role: WorkspaceRole }[];
-}
-
-export interface Workspace {
+export interface WorkspaceRef {
   id: string;
   name: string;
   slug: string;
+}
+
+export interface Workspace extends WorkspaceRef {
   description: string;
   business_unit: string;
   created_at: string;
-  archived_at: string | null;
-  role: WorkspaceRole;
-  dataset_count: number;
-  member_count: number;
-  approved_version: number | null;
-  draft_version: number | null;
-  setup?: { done: number; total: number; steps: SetupStep[] };
-  pending_approval?: { version: number; submitted_to: string | null } | null;
-  last_activity_at?: string | null;
-  last_90d?: { net_usd: number; roi_ratio: number | null } | null;
-}
-
-export interface SetupStep {
-  key: 'admin' | 'agent_dataset' | 'agent_data' | 'direct_data' | 'draft' | 'approved';
-  label: string;
-  done: boolean;
-  optional: boolean;
-}
-
-export interface VersionSummary {
-  id: string;
-  version: number;
-  status: VersionStatus;
-  approved_at: string | null;
-  approved_by_name?: string | null;
-  awaiting_approval?: boolean;
+  dataset_count?: number;
+  record_count?: number;
 }
 
 export interface DataFreshness {
+  first_record_at: string | null;
   last_record_at: string | null;
   last_updated_at: string | null;
   agent_runs: number;
   direct_tasks: number;
+  period_agent_runs: number;
+  period_direct_tasks: number;
 }
 
 export interface WorkspaceAnalysis {
-  workspace: { id: string; name: string; slug: string };
-  status: 'ok' | 'no_model';
+  workspace: WorkspaceRef & { business_unit: string };
   period: Period;
   previous_period: Period;
-  model_version: VersionSummary | null;
-  scenario: { id: string; name: string } | null;
-  org_defaults_version: number | null;
-  params: RoiParams | null;
-  analysis: Analysis | null;
-  previous_totals: Totals | null;
-  trend: Trend | null;
-  data: DataFreshness & { period_agent_runs: number; period_direct_tasks: number };
-  computed_ms: number;
+  params: RoiParams;
+  analysis: Analysis;
+  previous_totals: Totals;
+  trend: Trend;
+  data: DataFreshness;
+  provenance: { assumptions_updated_at: string | null; org_defaults_updated_at: string | null };
 }
 
-export interface Rollup {
+export type OverviewComparisonRow = ComparisonRow & { workspace_id: string; workspace_name: string; workspace_slug: string };
+
+export interface Overview {
   period: Period;
   previous_period: Period;
   totals: Totals;
   previous_totals: Totals;
-  included_workspaces: number;
+  usefulness: Usefulness;
   workspaces: {
-    workspace: { id: string; name: string; slug: string; business_unit: string };
-    status: 'ok' | 'no_approved_model';
-    model_version: VersionSummary | null;
-    totals: Totals | null;
-    previous_totals: Totals | null;
+    workspace: WorkspaceRef & { business_unit: string };
+    totals: Totals;
+    previous_totals: Totals;
+    usefulness: Usefulness;
     warnings: DataWarning[];
-    data: DataFreshness & { period_agent_runs?: number; period_direct_tasks?: number };
+    data: DataFreshness;
   }[];
-  comparison: (ComparisonRow & { workspace_id: string; workspace_name: string })[];
+  comparison: OverviewComparisonRow[];
 }
 
 export interface AnalysisInputs {
@@ -121,51 +74,6 @@ export interface AnalysisInputs {
   previous_period: Period;
   runs: AgentRunInput[];
   direct: DirectTaskInput[];
-}
-
-export interface UserRef {
-  id: string;
-  name: string;
-}
-
-export interface ModelVersion {
-  id: string;
-  version: number;
-  status: VersionStatus;
-  params: ModelParams;
-  notes: string;
-  created_by: UserRef | null;
-  created_at: string;
-  approved_by: UserRef | null;
-  approved_at: string | null;
-  approval_note: string | null;
-  edited_by: UserRef[];
-  awaiting_approval: boolean;
-  submitted_at: string | null;
-  submitted_by: UserRef | null;
-  submitted_to: UserRef | null;
-  submit_note: string | null;
-}
-
-export interface Approval {
-  version_id: string;
-  version: number;
-  workspace: { id: string; slug: string; name: string };
-  submitted_at: string;
-  submitted_by: UserRef | null;
-  submitted_to: UserRef | null;
-  note: string | null;
-  for_me: boolean;
-  can_approve: boolean;
-}
-
-export interface Scenario {
-  id: string;
-  model_id: string;
-  name: string;
-  overrides: ScenarioOverrides;
-  created_by: UserRef | null;
-  created_at: string;
 }
 
 export interface LabourRateRow {
@@ -181,34 +89,25 @@ export interface TokenPriceRow {
 }
 
 export interface OrgDefaults {
-  version: number;
   labour_rates: LabourRateRow[];
   token_prices: TokenPriceRow[];
-  updated_by: string | null;
   updated_at: string | null;
-  history?: { id: string; version: number; updated_at: string; updated_by: string | null }[];
 }
 
-export interface ModelResponse {
-  model: { id: string; name: string; workspace_id: string };
-  versions: ModelVersion[];
-  approved_version_id: string | null;
-  scenarios: Scenario[];
-  org_defaults: { version: number; labour_rates: LabourRateRow[]; token_prices: TokenPriceRow[] };
-  approvers: { id: string; name: string; org_admin: boolean }[];
-  permissions: { can_edit: boolean; can_approve: boolean; can_self_approve: boolean };
-}
-
-export interface DiffResponse {
-  from: { id: string; version: number; status: VersionStatus; notes: string };
-  to: { id: string; version: number; status: VersionStatus; notes: string };
-  changes: Change[];
-  stored_changes: Change[];
+export interface AssumptionsResponse {
+  workspace: WorkspaceRef;
+  params: ModelParams;
+  resolved: RoiParams;
+  updated_at: string | null;
+  org_defaults: { labour_rates: LabourRateRow[]; token_prices: TokenPriceRow[] };
+  categories: { name: string; agent_runs: number; agent_runs_without_record_baseline: number; direct_tasks: number; direct_median_minutes: number | null }[];
+  models: { name: string; records: number }[];
 }
 
 export interface Dataset {
   id: string;
   workspace_id: string;
+  workspace: WorkspaceRef;
   name: string;
   kind: DatasetKind;
   description: string;
@@ -216,14 +115,10 @@ export interface Dataset {
   column_mapping: Record<string, string | null> | null;
   created_at: string;
   updated_at: string;
-  archived_at: string | null;
-  owner: UserRef | null;
   record_count: number;
   first_at: string | null;
   last_at: string | null;
   issue_count?: number;
-  last_upload?: { at: string; by: string | null } | null;
-  in_analysis?: boolean;
 }
 
 export interface FieldInfo {
@@ -234,10 +129,8 @@ export interface FieldInfo {
 }
 
 export interface DatasetDetail extends Dataset {
-  workspace: { id: string; slug: string; name: string };
   facets: { task_category: Facet[]; model: Facet[]; outcome: Facet[] };
   fields: FieldInfo[];
-  can_edit: boolean;
 }
 export interface Facet {
   value: string;
@@ -296,34 +189,15 @@ export interface CommitResult {
   rejected: { row: number; errors: { field: string; message: string }[] }[];
 }
 
-export interface Member {
-  user_id: string;
-  name: string;
-  email: string;
-  org_role: OrgRole;
-  role: WorkspaceRole;
-  added_at?: string;
-}
-
-export interface User {
-  id: string;
-  email: string;
-  name: string;
-  org_role: OrgRole;
-  created_at: string;
-  workspace_count?: number;
-}
-
-export interface AuditEvent {
+export interface ActivityEvent {
   id: number;
   at: string;
-  actor: { id: string; name: string; email: string } | null;
-  workspace: { id: string; name: string; slug: string } | null;
-  entity_type: string;
-  entity_id: string;
-  action: string;
+  actor: string;
+  workspace: string | null;
+  kind: 'dataset' | 'upload' | 'assumptions' | 'records';
   summary: string;
-  diff: { before?: unknown; after?: unknown } | null;
+  /** true for the pre-written sample events. */
+  sample: boolean;
 }
 
 export interface Reference {

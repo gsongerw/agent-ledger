@@ -30,6 +30,7 @@ export interface ChartColors {
   value: string;
   cost: string;
   negative: string;
+  muted: string;
   grid: string;
   axis: string;
   surface: string;
@@ -52,6 +53,7 @@ export function useChartColors(): ChartColors {
       value: g('--chart-value', '#1a7f4b'),
       cost: g('--chart-cost', '#e07b39'),
       negative: g('--negative', '#c2332f'),
+      muted: g('--chart-muted', '#c9ccd3'),
       grid: g('--chart-grid', '#e4e5e9'),
       axis: g('--chart-axis', '#737885'),
       surface: g('--bg', '#ffffff'),
@@ -316,53 +318,64 @@ function HBarShape(props: BarShapeProps) {
 export interface HBarDatum {
   label: string;
   value: number | null;
-  sub?: string;
+  /** Text at the bar tip; defaults to format(value). */
+  display?: string;
+  /** Greyed out (e.g. low sample or no baseline): shown, but not to be read as a firm number. */
+  muted?: boolean;
+  /** Extra lines for the tooltip. */
+  tooltip?: TooltipRow[];
 }
 
-/** Single-series horizontal bars (one colour), value label at the tip. Negative values use the negative token. */
+/**
+ * Single-series horizontal bars (one colour) with a direct label at each tip.
+ * Negative values use the cost colour; muted rows are drawn in a neutral grey.
+ */
 export function HBarChart({
   data,
   format,
   color,
   tooltipLabel,
   onSelect,
+  labelWidth = 190,
 }: {
   data: HBarDatum[];
   format: (v: number) => string;
   color?: string;
   tooltipLabel: string;
-  /** Click-through (drill-down) for a bar. */
-  onSelect?: (label: string) => void;
+  /** Click-through (drill-down) for a bar, by index. */
+  onSelect?: (index: number) => void;
+  labelWidth?: number;
 }) {
   const colors = useChartColors();
   const fill = color ?? colors.c1;
-  const rows = data.map((d) => ({ ...d, v: d.value ?? 0 }));
+  const rows = data.map((d, i) => ({ ...d, v: d.value ?? 0, i }));
   const hasNeg = rows.some((r) => r.v < 0);
+  const barColor = (r: (typeof rows)[number]) => (r.muted ? colors.muted : r.v < 0 ? colors.cost : fill);
   return (
     <ResponsiveContainer width="100%" height="100%">
-      <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 72, bottom: 0, left: 0 }} barCategoryGap={8}>
+      <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 150, bottom: 0, left: 0 }} barCategoryGap={8}>
         <CartesianGrid horizontal={false} vertical={false} />
         <XAxis type="number" hide domain={hasNeg ? ['dataMin', 'dataMax'] : [0, 'dataMax']} />
-        <YAxis type="category" dataKey="label" width={170} tickLine={false} axisLine={false} tick={{ fill: colors.text, fontSize: 12 }} />
+        <YAxis type="category" dataKey="i" width={labelWidth} tickLine={false} axisLine={false} interval={0} tick={{ fill: colors.text, fontSize: 12 }} tickFormatter={(i: number) => rows[i]?.label ?? ''} />
         {hasNeg && <ReferenceLine x={0} stroke={colors.axis} />}
         <RTooltip
           cursor={{ fill: colors.grid, opacity: 0.5 }}
           content={(p: TooltipProps<number, string>) => {
             if (!p.active || !p.payload?.length) return null;
             const row = p.payload[0]!.payload as (typeof rows)[number];
-            return <TooltipCard title={row.label} rows={[{ label: tooltipLabel, value: row.value === null ? 'No approved model' : format(row.v), color: row.v < 0 ? colors.negative : fill }]} />;
+            return <TooltipCard title={row.label} rows={[{ label: tooltipLabel, value: row.value === null ? '—' : format(row.v), color: barColor(row) }, ...(row.tooltip ?? [])]} />;
           }}
         />
         <Bar
           dataKey="v"
-          maxBarSize={20}
+          maxBarSize={18}
           shape={<HBarShape />}
           isAnimationActive={false}
           cursor={onSelect ? 'pointer' : undefined}
-          onClick={onSelect ? (d: { label?: string }) => d.label && onSelect(d.label) : undefined}
+          onClick={onSelect ? (d: { i?: number }) => d.i !== undefined && onSelect(d.i) : undefined}
         >
           {rows.map((r) => (
-            <Cell key={r.label} fill={r.v < 0 ? colors.negative : fill} />
+            <Cell key={r.i} fill={barColor(r)} />
           ))}
           <LabelList
             dataKey="v"
@@ -371,8 +384,17 @@ export function HBarChart({
               const r = rows[index]!;
               const end = r.v < 0 ? Math.min(x, x + width) - 6 : Math.max(x, x + width) + 6;
               return (
-                <text x={end} y={y + height / 2} dy={4} textAnchor={r.v < 0 ? 'end' : 'start'} fill={colors.text} fontSize={12} fontWeight={500} className="tnum">
-                  {r.value === null ? 'No approved model' : format(r.v)}
+                <text
+                  x={end}
+                  y={y + height / 2}
+                  dy={4}
+                  textAnchor={r.v < 0 ? 'end' : 'start'}
+                  fill={r.muted ? colors.axis : colors.text}
+                  fontSize={12}
+                  fontWeight={r.muted ? 400 : 500}
+                  className="tnum"
+                >
+                  {r.display ?? (r.value === null ? '—' : format(r.v))}
                 </text>
               );
             }}

@@ -1,30 +1,31 @@
 import { Link } from 'react-router-dom';
-import { CheckCircle2, TriangleAlert } from 'lucide-react';
-import { relativeChange, type ComparisonRow, type DataWarning, type GroupTotals, type Period, type Totals, type Trend, type TrendBucket } from '@agent-ledger/engine';
+import { useState } from 'react';
+import { Wand2 } from 'lucide-react';
+import { relativeChange, type ComparisonRow, type GroupTotals, type Period, type Totals, type Trend, type TrendBucket, type Usefulness } from '@agent-ledger/engine';
 import { count, fmtMonth, fmtMonthShort, hours, minutes, money, moneyFull, num, pct, plural, ratio } from '../lib/format';
 import { comparisonLabel, type PeriodPreset } from '../lib/period';
 import { Badge, DataTable, type Column, type KpiItem } from '../ui/display';
 import { CalcPopover, CalcRow, InfoTip } from '../ui/overlay';
-import { ChartFrame, Legend, TrendChart, useChartColors, type TrendPoint } from './charts/Charts';
+import { ChartFrame, HBarChart, Legend, TrendChart, useChartColors, type TrendPoint } from './charts/Charts';
+import { Button } from '../ui/controls';
+import { VERDICT_LABEL, VERDICT_RANK, VerdictChip } from '../lib/verdict';
 
 export interface KpiContext {
   preset?: PeriodPreset;
-  /** "Approved v3 · Base scenario" */
-  source?: string;
-  orgDefaultsVersion?: number | null;
+  /** Where the numbers come from, e.g. "HR Service Delivery assumptions, saved 3 days ago". */
+  provenance?: string;
   /** Records grid pre-filtered to the period, when one agent dataset backs the analysis. */
   recordsHref?: string | null;
-  /** Records grid filtered to runs with issues. */
+  /** Records grid filtered to runs without a baseline. */
   issuesHref?: string | null;
 }
 
 function CalcFooter({ t, ctx }: { t: Totals; ctx: KpiContext }) {
   return (
     <>
-      <p>
-        {ctx.source ? `${ctx.source}` : 'Approved model'}
-        {ctx.orgDefaultsVersion != null ? ` · org defaults v${ctx.orgDefaultsVersion}` : ''}
-        {t.excluded_count > 0 ? ` · ${plural(t.excluded_count, 'run')} excluded from value (no human baseline)` : ' · no runs excluded'}
+      <p className="calc-pop__foot">
+        {ctx.provenance ? `${ctx.provenance}. ` : ''}
+        {t.excluded_count > 0 ? `${plural(t.excluded_count, 'run')} earn no value because they have no human baseline.` : 'Every run has a human baseline.'}
       </p>
       {ctx.recordsHref && (
         <Link className="calc-pop__link" to={ctx.recordsHref}>
@@ -35,7 +36,7 @@ function CalcFooter({ t, ctx }: { t: Totals; ctx: KpiContext }) {
         <>
           {' · '}
           <Link className="calc-pop__link" to={ctx.issuesHref}>
-            View excluded runs
+            View runs without a baseline
           </Link>
         </>
       )}
@@ -43,16 +44,17 @@ function CalcFooter({ t, ctx }: { t: Totals; ctx: KpiContext }) {
   );
 }
 
-export function buildKpis(t: Totals | null | undefined, prev: Totals | null | undefined, period: Period, ctx: KpiContext = {}): KpiItem[] {
+export function buildKpis(t: Totals | null | undefined, prev: Totals | null | undefined, usefulness: Usefulness | null | undefined, period: Period, ctx: KpiContext = {}): KpiItem[] {
   const caption = comparisonLabel(period, ctx.preset);
   const d = (a: number | null | undefined, b: number | null | undefined) => (t && prev ? relativeChange(a, b) : null);
   const footer = t ? <CalcFooter t={t} ctx={ctx} /> : null;
+  const u = usefulness;
   return [
     {
       label: 'Net value',
       value: money(t?.net_usd),
       delta: d(t?.net_usd, prev?.net_usd),
-      help: 'Value of human time saved minus every agent cost, including the platform cost allocated to the period.',
+      help: 'Value of the human time agents saved, minus every agent cost, including the platform cost for the period.',
       formula: 'net = value − (tokens + review + rework + platform)',
       caption,
       calc: t && (
@@ -68,7 +70,7 @@ export function buildKpis(t: Totals | null | undefined, prev: Totals | null | un
       ),
     },
     {
-      label: 'ROI ratio',
+      label: 'ROI',
       value: ratio(t?.roi_ratio),
       delta: d(t?.roi_ratio, prev?.roi_ratio),
       help: 'Dollars of value created for each dollar spent on agents.',
@@ -78,7 +80,7 @@ export function buildKpis(t: Totals | null | undefined, prev: Totals | null | un
         <>
           <CalcRow label="Value" value={moneyFull(t.value_usd)} />
           <CalcRow label="÷ Total cost" value={moneyFull(t.cost_usd)} />
-          <CalcRow label="ROI ratio" value={ratio(t.roi_ratio)} total />
+          <CalcRow label="ROI" value={ratio(t.roi_ratio)} total />
           {footer}
         </>
       ),
@@ -87,15 +89,15 @@ export function buildKpis(t: Totals | null | undefined, prev: Totals | null | un
       label: 'Hours saved',
       value: hours(t?.hours_saved),
       delta: d(t?.hours_saved, prev?.hours_saved),
-      help: 'Human hours the agents replaced, net of review and rework time.',
+      help: 'Human hours the agents replaced, after subtracting the time people spent reviewing and fixing their work.',
       formula: 'Σ credit × baseline/60 − (review + rework)/60',
       caption,
       calc: t && (
         <>
-          <CalcRow label="Runs valued (with a baseline)" value={count(t.runs - t.excluded_count)} />
+          <CalcRow label="Runs with a human baseline" value={count(t.runs - t.excluded_count)} />
           <CalcRow label="Successful · partial" value={`${count(t.successes)} · ${count(t.partials)}`} sub />
           <CalcRow label="Net hours saved" value={hours(t.hours_saved)} total />
-          <p>Each valued run credits its human baseline (full for success, partial credit for partial), minus the review and rework minutes it needed.</p>
+          <p>Each run credits its human baseline (in full for a success, partly for a partial result), minus the review and rework minutes it needed.</p>
           {footer}
         </>
       ),
@@ -104,7 +106,7 @@ export function buildKpis(t: Totals | null | undefined, prev: Totals | null | un
       label: 'Agent runs',
       value: count(t?.runs),
       delta: d(t?.runs, prev?.runs),
-      help: 'Agent runs recorded in the period (scaled by the adoption multiplier in projection scenarios).',
+      help: 'Agent runs recorded in the period.',
       caption,
       calc: t && (
         <>
@@ -121,7 +123,7 @@ export function buildKpis(t: Totals | null | undefined, prev: Totals | null | un
       value: pct(t?.success_rate),
       delta: t && prev && t.success_rate !== null && prev.success_rate !== null ? t.success_rate - prev.success_rate : null,
       deltaFormat: (v) => `${(v * 100).toFixed(1)} pts`,
-      help: 'Share of runs with a successful outcome. Partial outcomes earn partial credit in value but are not counted here.',
+      help: 'Share of runs that succeeded. Partial results earn partial credit in value but do not count here.',
       formula: 'successes / runs',
       caption,
       calc: t && (
@@ -130,6 +132,25 @@ export function buildKpis(t: Totals | null | undefined, prev: Totals | null | un
           <CalcRow label="÷ All runs" value={count(t.runs)} />
           <CalcRow label="Success rate" value={pct(t.success_rate)} total />
           {footer}
+        </>
+      ),
+    },
+    {
+      label: 'Usefulness share',
+      value: pct(u?.share, 0),
+      delta: undefined,
+      help: 'Share of agent runs in task categories where the agent beats doing the task directly in the software (verdict "Useful").',
+      formula: 'runs in Useful categories / all runs',
+      caption: u ? `${plural(u.categories_by_verdict.useful, 'useful category', 'useful categories')}` : caption,
+      calc: u && (
+        <>
+          <CalcRow label="Runs in Useful categories" value={count(u.runs_by_verdict.useful)} />
+          <CalcRow label="Runs in Marginal categories" value={count(u.runs_by_verdict.marginal)} sub />
+          <CalcRow label="Runs in Not useful categories" value={count(u.runs_by_verdict.not_useful)} sub />
+          <CalcRow label="Runs with not enough data" value={count(u.runs_by_verdict.not_enough_data)} sub />
+          <CalcRow label="Runs with no direct work to compare" value={count(u.runs_not_compared)} sub />
+          <CalcRow label={`Usefulness share (of ${count(u.total_runs)})`} value={pct(u.share)} total />
+          <p className="calc-pop__foot">A category is Useful when the agent is cheaper per successful task and its success rate is at most 5 points below doing the task directly.</p>
         </>
       ),
     },
@@ -311,38 +332,47 @@ export function BreakdownTable({
   );
 }
 
-// --------------------------------------------------------- comparison
-const REVIEW_SOURCE_NOTE: Record<ComparisonRow['agent_review_source'], string> = {
-  record: '',
-  model_default: 'model default',
-  mixed: 'partly model default',
-};
+// --------------------------------------------------------- usefulness
+type CompRow = ComparisonRow & { workspace_name?: string; workspace_slug?: string };
 
-function SavingCell({ r }: { r: ComparisonRow }) {
-  if (r.savings_per_success === null && r.minutes_saved_per_task === null) return <span className="subtle">Not enough data</span>;
-  const money$ = r.savings_per_success;
-  const mins = r.minutes_saved_per_task;
-  return (
-    <div className="saving-cell">
-      {money$ !== null && <div className={money$ < 0 ? 'neg' : undefined}>{money(money$, { precise: true })}</div>}
-      {mins !== null && <div className="cell-sub">{mins < 0 ? `${minutes(-mins)} more human time` : `${minutes(mins)} less human time`}</div>}
-    </div>
-  );
+/** "21× cheaper", "1.4× cheaper", "costs 1.6× more" */
+export function cheaperText(r: Pick<ComparisonRow, 'agent_cost_per_success' | 'direct_cost_per_success'>): string | null {
+  const a = r.agent_cost_per_success;
+  const d = r.direct_cost_per_success;
+  if (a === null || d === null || a <= 0 || d <= 0) return null;
+  const x = d / a;
+  const f = (v: number) => (v >= 10 ? Math.round(v).toString() : v.toFixed(1));
+  if (Math.abs(x - 1) < 0.05) return 'about the same';
+  return x > 1 ? `${f(x)}× cheaper` : `costs ${f(1 / x)}× more`;
 }
 
-export const COMPARISON_CAVEAT =
-  'Medians per task. Agent cost covers tokens, review and rework; direct cost is the labour of a person doing the task in software. Categories marked Low sample have fewer than 30 tasks on one side, so treat their saving as indicative.';
+function moneyPerTask(v: number | null): string {
+  if (v === null) return '—';
+  return Math.abs(v) >= 100 ? money(v) : money(v, { precise: true });
+}
 
-export function ComparisonTable({
+function successGap(r: ComparisonRow): string | null {
+  if (r.agent_success_rate === null || r.direct_success_rate === null) return null;
+  const pts = (r.agent_success_rate - r.direct_success_rate) * 100;
+  if (Math.abs(pts) < 0.05) return 'same as direct';
+  return `${pts > 0 ? '+' : '−'}${Math.abs(pts).toFixed(1)} pts`;
+}
+
+/** Agent vs doing the task directly, per category, with the verdict and the one-click baseline fix. */
+export function UsefulnessTable({
   rows,
   showWorkspace,
-  addBaselineHref,
+  onUseBaseline,
+  pendingCategory,
 }: {
-  rows: (ComparisonRow & { workspace_name?: string })[];
+  rows: CompRow[];
   showWorkspace?: boolean;
-  addBaselineHref?: (category: string) => string | null;
+  /** Sets the category baseline to the median minutes of its direct tasks. */
+  onUseBaseline?: (category: string) => void;
+  pendingCategory?: string | null;
 }) {
-  const cols: Column<ComparisonRow & { workspace_name?: string }>[] = [
+  const reviewFootnote = rows.some((r) => r.agent_review_source !== 'record');
+  const cols: Column<CompRow>[] = [
     {
       key: 'cat',
       header: 'Task category',
@@ -356,161 +386,194 @@ export function ComparisonTable({
                 Low sample
               </Badge>
             )}
-            {r.no_baseline && (
-              <Badge tone="warning" title={`${plural(r.agent_runs_without_baseline, 'agent run')} have no human baseline, so agent value is not measured`}>
-                No baseline
-              </Badge>
-            )}
           </div>
-          {showWorkspace && <div className="cell-sub">{r.workspace_name}</div>}
+          <div className="cell-sub">
+            {showWorkspace && r.workspace_name ? `${r.workspace_name} · ` : ''}
+            {count(r.agent_runs)} agent · {count(r.direct_tasks)} direct
+          </div>
         </div>
       ),
       sortValue: (r) => r.task_category,
     },
-    { key: 'ar', header: 'n agent', numeric: true, cell: (r) => count(r.agent_runs), sortValue: (r) => r.agent_runs },
-    { key: 'dt', header: 'n direct', numeric: true, cell: (r) => count(r.direct_tasks), sortValue: (r) => r.direct_tasks },
     {
-      key: 'acps',
-      header: <InfoTip label="Agent $/success" text="Median cost of an agent run divided by the agent success rate." formula="median(run cost) / success rate" />,
+      key: 'verdict',
+      header: 'Verdict',
+      cell: (r) => (
+        <div className="verdict-cell">
+          <VerdictChip verdict={r.verdict} />
+          <div className="cell-sub wrap">{r.verdict_reason}</div>
+        </div>
+      ),
+      sortValue: (r) => VERDICT_RANK[r.verdict],
+    },
+    {
+      key: 'success',
+      header: <InfoTip label="Success rate" text="Share of tasks that succeeded: agent runs, then people doing the task directly." />,
       numeric: true,
-      cell: (r) => money(r.agent_cost_per_success, { precise: true }),
+      cell: (r) => (
+        <div>
+          <div>
+            {pct(r.agent_success_rate, 0)} <span className="subtle">vs {pct(r.direct_success_rate, 0)}</span>
+          </div>
+          {successGap(r) && <div className="cell-sub">{successGap(r)}</div>}
+        </div>
+      ),
+      sortValue: (r) => (r.agent_success_rate ?? 0) - (r.direct_success_rate ?? 0),
+    },
+    {
+      key: 'cost',
+      header: (
+        <InfoTip
+          label="Cost per success"
+          text="Agent: median run cost (tokens, review and rework time) ÷ agent success rate. Direct: median labour cost of a person doing the task ÷ direct success rate."
+        />
+      ),
+      numeric: true,
+      cell: (r) => (
+        <div>
+          <div>
+            {moneyPerTask(r.agent_cost_per_success)} <span className="subtle">vs {moneyPerTask(r.direct_cost_per_success)}</span>
+          </div>
+          {cheaperText(r) && <div className="cell-sub">{cheaperText(r)}</div>}
+        </div>
+      ),
       sortValue: (r) => r.agent_cost_per_success,
     },
     {
-      key: 'dcps',
+      key: 'minutes',
       header: (
         <InfoTip
-          label="Direct $/success"
-          text="Median labour cost of a person doing the task in software, divided by the direct success rate."
-          formula="median(minutes/60 × rate) / success rate"
-        />
-      ),
-      numeric: true,
-      cell: (r) => money(r.direct_cost_per_success, { precise: true }),
-      sortValue: (r) => r.direct_cost_per_success,
-    },
-    {
-      key: 'am',
-      header: (
-        <InfoTip
-          label="Agent human min"
-          text="Median human minutes per agent run (review plus rework). Labelled when the review time comes from the model's default rather than the records."
+          label={reviewFootnote ? 'Human minutes per task¹' : 'Human minutes per task'}
+          text="Agent: median minutes a person spends reviewing and fixing each run. Direct: median hands-on minutes when a person does the task in the software."
         />
       ),
       numeric: true,
       cell: (r) => (
         <div>
-          <div>{minutes(r.agent_median_human_minutes)}</div>
-          {REVIEW_SOURCE_NOTE[r.agent_review_source] && <div className="cell-sub">{REVIEW_SOURCE_NOTE[r.agent_review_source]}</div>}
-        </div>
-      ),
-      sortValue: (r) => r.agent_median_human_minutes,
-    },
-    {
-      key: 'dm',
-      header: <InfoTip label="Direct min" text="Median hands-on minutes when a person does the task directly." />,
-      numeric: true,
-      cell: (r) => minutes(r.direct_median_minutes),
-      sortValue: (r) => r.direct_median_minutes,
-    },
-    {
-      key: 'save',
-      header: (
-        <InfoTip
-          label="Saving per task"
-          text="Direct $/success minus agent $/success, and direct minutes minus agent human minutes. Positive means the agent is cheaper or needs less human time."
-        />
-      ),
-      numeric: true,
-      cell: (r) => (
-        <div>
-          <SavingCell r={r} />
-          {r.no_baseline && addBaselineHref?.(r.task_category) && (
-            <Link to={addBaselineHref(r.task_category)!} className="caption">
-              Add baseline
-            </Link>
+          <div>
+            {minutes(r.agent_median_human_minutes)} <span className="subtle">vs {minutes(r.direct_median_minutes)}</span>
+          </div>
+          {r.minutes_saved_per_task !== null && (
+            <div className="cell-sub">{r.minutes_saved_per_task >= 0 ? `${minutes(r.minutes_saved_per_task)} saved` : `${minutes(-r.minutes_saved_per_task)} more`}</div>
           )}
         </div>
       ),
+      sortValue: (r) => r.minutes_saved_per_task,
+    },
+    {
+      key: 'save',
+      header: <InfoTip label="Saving per success" text="Direct cost per success minus agent cost per success. Positive means the agent is cheaper." />,
+      numeric: true,
+      cell: (r) => {
+        const fix = r.no_baseline && onUseBaseline && r.direct_median_minutes !== null;
+        return (
+          <div className="saving-cell">
+            {r.savings_per_success === null ? (
+              <span className="subtle">—</span>
+            ) : (
+              <div
+                className={r.no_baseline ? 'subtle' : r.savings_per_success < 0 ? 'cost-text' : undefined}
+                title={r.no_baseline ? 'Approximate: most agent runs in this category have no human baseline, so their value is not counted.' : undefined}
+              >
+                {r.no_baseline ? '≈ ' : ''}
+                {moneyPerTask(r.savings_per_success)}
+              </div>
+            )}
+            {fix && (
+              <button type="button" className="link-btn" disabled={pendingCategory === r.task_category} onClick={() => onUseBaseline!(r.task_category)}>
+                <Wand2 aria-hidden />
+                Use {minutes(r.direct_median_minutes)} (median of direct tasks) as baseline
+              </button>
+            )}
+          </div>
+        );
+      },
       sortValue: (r) => r.savings_per_success,
     },
   ];
   return (
     <div className="stack-sm">
       <DataTable
-        caption="Agent versus direct comparison by task category"
+        caption="Agent versus direct work by task category"
         rows={rows}
-        rowKey={(r) => `${r.workspace_name ?? ''}-${r.task_category}`}
+        rowKey={(r) => `${r.workspace_slug ?? ''}-${r.task_category}`}
         columns={cols}
-        initialSort={{ key: 'save', dir: 'desc' }}
+        initialSort={{ key: 'verdict', dir: 'asc' }}
       />
       <p className="caption subtle" data-testid="comparison-caveat">
-        {COMPARISON_CAVEAT}
+        Medians per task over the selected period. “Low sample” marks categories with fewer than 30 tasks on one side; “≈” marks savings where most agent runs have no human baseline.
+        {reviewFootnote ? ' ¹ Where a record has no review time, the workspace’s default review time is used.' : ''}
       </p>
     </div>
   );
 }
 
-// --------------------------------------------------------- data quality
-export function DataQualityPanel({ warnings, slug, excluded, canFix }: { warnings: DataWarning[]; slug: string; excluded: number; canFix: boolean }) {
+/** Ranked single-series chart: how much each successful task saves with an agent, per category. */
+export function SavingsChart({ rows, showWorkspace, stale, onSelect }: { rows: CompRow[]; showWorkspace?: boolean; stale?: boolean; onSelect?: (r: CompRow) => void }) {
+  const [all, setAll] = useState(false);
+  const ranked = rows.filter((r) => r.savings_per_success !== null).sort((a, b) => b.savings_per_success! - a.savings_per_success!);
+  const shown = all ? ranked : ranked.slice(0, 8);
+  const greyed = ranked.some((r) => r.low_sample || r.no_baseline);
   return (
-    <section className="section" aria-labelledby="dq-title">
-      <div className="section__head">
-        <div className="section__titles">
-          <h2 id="dq-title">Data quality</h2>
-          <p className="section__desc">Issues that change how much of the activity the model can value.</p>
-        </div>
-        {excluded > 0 && <Badge tone="warning">{count(excluded)} runs excluded from value</Badge>}
-      </div>
-      {warnings.length === 0 ? (
-        <div className="banner banner--positive">
-          <CheckCircle2 aria-hidden />
-          <div className="banner__body">No data-quality issues in this period. Every run has a token price and a human baseline.</div>
-        </div>
+    <ChartFrame
+      title="How much does each successful task save with an agent?"
+      description={
+        <>
+          Direct cost per successful task minus agent cost per successful task, by category{showWorkspace ? ' across all workspaces' : ''}.
+          {greyed ? ' Grey bars have a low sample or no human baseline, so treat them as indicative.' : ''}
+        </>
+      }
+      height={Math.max(120, shown.length * 34)}
+      stale={stale}
+      actions={
+        ranked.length > 8 && (
+          <Button variant="ghost" size="sm" onClick={() => setAll((v) => !v)}>
+            {all ? 'Show top 8' : `Show all ${ranked.length}`}
+          </Button>
+        )
+      }
+      table={
+        <DataTable
+          caption="Saving per successful task"
+          rows={ranked}
+          rowKey={(r) => `${r.workspace_slug ?? ''}-${r.task_category}`}
+          columns={[
+            { key: 'c', header: 'Task category', cell: (r) => r.task_category },
+            ...(showWorkspace ? [{ key: 'w', header: 'Workspace', cell: (r: CompRow) => r.workspace_name }] : []),
+            { key: 'a', header: 'Agent $/success', numeric: true, cell: (r) => moneyPerTask(r.agent_cost_per_success) },
+            { key: 'd', header: 'Direct $/success', numeric: true, cell: (r) => moneyPerTask(r.direct_cost_per_success) },
+            { key: 's', header: 'Saving', numeric: true, cell: (r) => `${r.no_baseline ? '≈ ' : ''}${moneyPerTask(r.savings_per_success)}` },
+            { key: 'v', header: 'Verdict', cell: (r) => <VerdictChip verdict={r.verdict} /> },
+          ]}
+        />
+      }
+    >
+      {ranked.length === 0 ? (
+        <p className="muted">No category has both agent runs and direct tasks in this period.</p>
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <caption className="sr-only">Data quality warnings</caption>
-            <thead>
-              <tr>
-                <th scope="col">Issue</th>
-                <th scope="col" className="num">
-                  Runs
-                </th>
-                <th scope="col">Fix</th>
-              </tr>
-            </thead>
-            <tbody>
-              {warnings.map((w) => (
-                <tr key={`${w.code}-${w.subject}`}>
-                  <td className="wrap">
-                    <span className="split" style={{ alignItems: 'flex-start' }}>
-                      <TriangleAlert size={15} className="warn" style={{ marginTop: 2, flex: 'none' }} aria-hidden />
-                      <span>{w.message}</span>
-                    </span>
-                  </td>
-                  <td className="num">{count(w.count)}</td>
-                  <td>
-                    {canFix ? (
-                      <Link
-                        to={
-                          w.code === 'missing_baseline'
-                            ? `/w/${slug}/model?addBaseline=${encodeURIComponent(w.subject)}`
-                            : `/w/${slug}/model?addPrice=${encodeURIComponent(w.subject)}`
-                        }
-                      >
-                        {w.code === 'missing_baseline' ? 'Add baseline' : 'Add price'}
-                      </Link>
-                    ) : (
-                      <span className="subtle">Ask an editor</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <HBarChart
+          data={shown.map((r) => {
+            const x = cheaperText(r);
+            return {
+              label: r.task_category,
+              value: r.savings_per_success,
+              muted: r.low_sample || r.no_baseline,
+              display: `${r.no_baseline ? '≈ ' : ''}${moneyPerTask(r.savings_per_success)}${x ? ` · ${x}` : ''}`,
+              tooltip: [
+                ...(showWorkspace && r.workspace_name ? [{ label: 'Workspace', value: r.workspace_name }] : []),
+                { label: 'Agent $/success', value: moneyPerTask(r.agent_cost_per_success) },
+                { label: 'Direct $/success', value: moneyPerTask(r.direct_cost_per_success) },
+                { label: 'Verdict', value: VERDICT_LABEL[r.verdict] },
+                ...(r.low_sample ? [{ label: 'Note', value: 'Low sample' }] : []),
+                ...(r.no_baseline ? [{ label: 'Note', value: 'No human baseline' }] : []),
+              ],
+            };
+          })}
+          format={(v) => moneyPerTask(v)}
+          tooltipLabel="Saving per success"
+          onSelect={onSelect ? (i) => onSelect(shown[i]!) : undefined}
+        />
       )}
-    </section>
+    </ChartFrame>
   );
 }

@@ -2,20 +2,17 @@ import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-qu
 import type { Period } from '@agent-ledger/engine';
 import { api, qs } from './client';
 import type {
+  ActivityEvent,
   AnalysisInputs,
-  Approval,
-  AuditEvent,
+  AssumptionsResponse,
   Dataset,
   DatasetDetail,
   Me,
-  Member,
-  ModelResponse,
   OrgDefaults,
+  Overview,
   Page,
   RecordRow,
   Reference,
-  Rollup,
-  User,
   Workspace,
   WorkspaceAnalysis,
 } from './types';
@@ -24,43 +21,33 @@ export const keys = {
   me: ['me'] as const,
   workspaces: ['workspaces'] as const,
   workspace: (slug: string) => ['workspace', slug] as const,
-  rollup: (p: Period) => ['rollup', p.from, p.to] as const,
+  overview: (p: Period) => ['overview', p.from, p.to] as const,
   analysis: (slug: string) => ['analysis', slug] as const,
   inputs: (slug: string) => ['inputs', slug] as const,
-  model: (slug: string) => ['model', slug] as const,
-  datasets: (slug: string) => ['datasets', slug] as const,
+  assumptions: (slug: string) => ['assumptions', slug] as const,
+  datasets: ['datasets'] as const,
   dataset: (id: string) => ['dataset', id] as const,
   records: (id: string) => ['records', id] as const,
-  members: (slug: string) => ['members', slug] as const,
-  users: ['users'] as const,
   orgDefaults: ['org-defaults'] as const,
-  audit: ['audit'] as const,
+  activity: ['activity'] as const,
   reference: ['reference'] as const,
-  approvals: ['approvals'] as const,
 };
 
-/** Current session. Anonymous visitors get `data === null` (the session endpoint answers 200 either way). */
-export const useMe = () =>
-  useQuery({
-    queryKey: keys.me,
-    queryFn: async () => {
-      const s = await api.get<Me & { authenticated: boolean }>('/auth/session');
-      return s.authenticated ? (s as Me) : null;
-    },
-    retry: false,
-    staleTime: 60_000,
-  });
+/** Query keys whose data depends on records or assumptions; invalidate them after any change. */
+export const ANALYSIS_KEYS = [['overview'], ['analysis'], ['inputs'], ['assumptions'], ['workspaces'], ['datasets'], ['activity']] as const;
 
-export const useWorkspaces = () => useQuery({ queryKey: keys.workspaces, queryFn: () => api.get<Page<Workspace>>('/workspaces') });
+export const useMe = () => useQuery({ queryKey: keys.me, queryFn: () => api.get<Me>('/me'), staleTime: Infinity });
+
+export const useWorkspaces = () => useQuery({ queryKey: keys.workspaces, queryFn: () => api.get<{ items: Workspace[] }>('/workspaces') });
 
 export const useWorkspace = (slug: string) => useQuery({ queryKey: keys.workspace(slug), queryFn: () => api.get<Workspace>(`/workspaces/${slug}`), enabled: !!slug });
 
-export const useRollup = (p: Period) => useQuery({ queryKey: keys.rollup(p), queryFn: () => api.get<Rollup>(`/org/rollup${qs({ ...p })}`), placeholderData: keepPreviousData });
+export const useOverview = (p: Period) => useQuery({ queryKey: keys.overview(p), queryFn: () => api.get<Overview>(`/overview${qs({ ...p })}`), placeholderData: keepPreviousData });
 
-export const useAnalysis = (slug: string, p: Period, modelVersion: string, scenario: string | null) =>
+export const useAnalysis = (slug: string, p: Period) =>
   useQuery({
-    queryKey: [...keys.analysis(slug), p.from, p.to, modelVersion, scenario ?? ''],
-    queryFn: () => api.get<WorkspaceAnalysis>(`/workspaces/${slug}/analysis${qs({ ...p, modelVersion, scenario })}`),
+    queryKey: [...keys.analysis(slug), p.from, p.to],
+    queryFn: () => api.get<WorkspaceAnalysis>(`/workspaces/${slug}/analysis${qs({ ...p })}`),
     placeholderData: keepPreviousData,
   });
 
@@ -72,11 +59,12 @@ export const useAnalysisInputs = (slug: string, p: Period) =>
     enabled: !!slug,
   });
 
-export const useModel = (slug: string) => useQuery({ queryKey: keys.model(slug), queryFn: () => api.get<ModelResponse>(`/workspaces/${slug}/model`) });
+export const useAssumptions = (slug: string) => useQuery({ queryKey: keys.assumptions(slug), queryFn: () => api.get<AssumptionsResponse>(`/workspaces/${slug}/assumptions`) });
 
-export const useDatasets = (slug: string) => useQuery({ queryKey: keys.datasets(slug), queryFn: () => api.get<Page<Dataset>>(`/workspaces/${slug}/datasets`) });
+export const useDatasets = (workspace?: string) =>
+  useQuery({ queryKey: [...keys.datasets, workspace ?? ''], queryFn: () => api.get<{ items: Dataset[] }>(`/datasets${qs({ workspace })}`) });
 
-export const useDataset = (id: string) => useQuery({ queryKey: keys.dataset(id), queryFn: () => api.get<DatasetDetail>(`/datasets/${id}`) });
+export const useDataset = (id: string) => useQuery({ queryKey: keys.dataset(id), queryFn: () => api.get<DatasetDetail>(`/datasets/${id}`), enabled: !!id });
 
 export interface RecordQuery {
   sort: string;
@@ -87,7 +75,6 @@ export interface RecordQuery {
   issue?: string;
   from?: string;
   to?: string;
-  version?: string;
 }
 
 export const useRecords = (id: string, query: RecordQuery) =>
@@ -99,39 +86,8 @@ export const useRecords = (id: string, query: RecordQuery) =>
     placeholderData: keepPreviousData,
   });
 
-export const useMembers = (slug: string) => useQuery({ queryKey: keys.members(slug), queryFn: () => api.get<Page<Member>>(`/workspaces/${slug}/members`) });
+export const useOrgDefaults = () => useQuery({ queryKey: keys.orgDefaults, queryFn: () => api.get<OrgDefaults>('/org-defaults') });
 
-export const useUsers = (enabled = true) => useQuery({ queryKey: keys.users, queryFn: () => api.get<Page<User>>('/users'), enabled });
-
-export const useOrgDefaults = () => useQuery({ queryKey: keys.orgDefaults, queryFn: () => api.get<OrgDefaults>('/org/defaults') });
-
-export interface AuditFilters {
-  workspaceId?: string;
-  actor?: string;
-  entityType?: string;
-  from?: string;
-  to?: string;
-  q?: string;
-}
-
-export const useAudit = (filters: AuditFilters, enabled = true) =>
-  useInfiniteQuery({
-    queryKey: [...keys.audit, filters],
-    queryFn: ({ pageParam }) => api.get<Page<AuditEvent> & { scope: 'org' | 'admin' | 'feed' }>(`/audit${qs({ ...filters, cursor: pageParam, limit: 50 })}`),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
-    enabled,
-    retry: (n, err) => (err as { status?: number }).status !== 403 && n < 2,
-  });
+export const useActivity = () => useQuery({ queryKey: keys.activity, queryFn: () => api.get<{ items: ActivityEvent[] }>('/activity') });
 
 export const useReference = () => useQuery({ queryKey: keys.reference, queryFn: () => api.get<Reference>('/reference'), staleTime: Infinity });
-
-/** Drafts awaiting approval across the workspaces the user can see. */
-export const useApprovals = () => useQuery({ queryKey: keys.approvals, queryFn: () => api.get<{ items: Approval[] }>('/approvals'), staleTime: 30_000 });
-
-export const useMemberCandidates = (slug: string, enabled: boolean) =>
-  useQuery({
-    queryKey: ['member-candidates', slug],
-    queryFn: () => api.get<{ items: { id: string; name: string; email: string }[] }>(`/workspaces/${slug}/member-candidates`),
-    enabled,
-  });

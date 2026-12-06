@@ -54,34 +54,3 @@ export function qs(params: Record<string, string | number | undefined | null | f
   const s = sp.toString();
   return s ? `?${s}` : '';
 }
-
-/** POSTs JSON and saves the response body as a file, using the server's Content-Disposition filename. */
-export async function postDownload(path: string, body: unknown, fallbackName: string): Promise<void> {
-  const res = await fetch(`${BASE}${path}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-    credentials: 'same-origin',
-  });
-  if (!res.ok) {
-    let message = `Download failed (${res.status})`;
-    try {
-      message = ((await res.json()) as { error?: { message?: string } }).error?.message ?? message;
-    } catch {
-      /* not JSON */
-    }
-    throw new ApiError(res.status, 'download', message);
-  }
-  const cd = res.headers.get('content-disposition') ?? '';
-  const star = /filename\*=UTF-8''([^;]+)/i.exec(cd);
-  const plain = /filename="([^"]+)"/i.exec(cd);
-  const name = star ? decodeURIComponent(star[1]!) : (plain?.[1] ?? fallbackName);
-  const url = URL.createObjectURL(await res.blob());
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}

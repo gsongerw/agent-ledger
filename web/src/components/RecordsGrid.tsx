@@ -112,8 +112,6 @@ export function RecordsGrid({
   onSortChange,
   selected,
   onSelectedChange,
-  allMatching = false,
-  onAllMatchingChange,
   suggestions,
   onCounts,
 }: {
@@ -124,9 +122,6 @@ export function RecordsGrid({
   onSortChange: (sort: string) => void;
   selected: Set<string>;
   onSelectedChange: (s: Set<string>) => void;
-  /** "Select all N matching": every record matching the filters, loaded or not. */
-  allMatching?: boolean;
-  onAllMatchingChange?: (v: boolean) => void;
   /** Known values offered while editing category and model cells. */
   suggestions?: Partial<Record<string, string[]>>;
   onCounts?: (c: { total: number; totalAll: number; loaded: number; loadedIds: string[] }) => void;
@@ -235,12 +230,6 @@ export function RecordsGrid({
 
   const toggleRow = (id: string) => {
     if (!selectable) return;
-    if (allMatching) {
-      // Leaving "all matching" mode: keep every loaded row except the one toggled off.
-      onAllMatchingChange?.(false);
-      onSelectedChange(new Set(rows.map((r) => r.id).filter((x) => x !== id)));
-      return;
-    }
     const next = new Set(selected);
     if (next.has(id)) next.delete(id);
     else next.add(id);
@@ -335,9 +324,9 @@ export function RecordsGrid({
     }
   };
 
-  const allSelected = allMatching || (rows.length > 0 && rows.every((r) => selected.has(r.id)));
+  const allSelected = (rows.length > 0 && rows.every((r) => selected.has(r.id)));
   const someSelected = !allSelected && rows.some((r) => selected.has(r.id));
-  const isSelected = (id: string) => allMatching || selected.has(id);
+  const isSelected = (id: string) => selected.has(id);
   const stickyLeft = selectW;
 
   return (
@@ -363,7 +352,6 @@ export function RecordsGrid({
                   ariaLabel={allSelected ? 'Deselect all records' : 'Select all loaded records'}
                   checked={allSelected ? true : someSelected ? 'indeterminate' : false}
                   onChange={(v) => {
-                    onAllMatchingChange?.(false);
                     onSelectedChange(v ? new Set(rows.map((r) => r.id)) : new Set());
                   }}
                 />
@@ -381,7 +369,6 @@ export function RecordsGrid({
                 >
                   <button type="button" className="sort-btn" data-active={activeSort} onClick={() => onSortChange(`${f.key}:${activeSort && sortDir === 'desc' ? 'asc' : 'desc'}`)}>
                     {f.label}
-                    {f.required && <span aria-label="required">*</span>}
                     {activeSort ? sortDir === 'asc' ? <ArrowUp aria-hidden /> : <ArrowDown aria-hidden /> : <ArrowUpDown aria-hidden />}
                   </button>
                 </div>

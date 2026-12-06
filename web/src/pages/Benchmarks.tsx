@@ -1,21 +1,18 @@
-import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ExternalLink, Wand2 } from 'lucide-react';
-import { useAnalysisInputs, useWorkspaces, useReference } from '../api/queries';
+import { useSearchParams } from 'react-router-dom';
+import { ExternalLink } from 'lucide-react';
+import { useReference } from '../api/queries';
 import type { Reference } from '../api/types';
 import { PageHeader } from '../components/PageHeader';
 import { ChartFrame, GroupedHBarChart, HBarChart, Legend, LinesChart, useChartColors } from '../components/charts/Charts';
-import { resolvePeriod } from '../lib/period';
 import { count, money, num } from '../lib/format';
-import { Button, Field, Input, NumberInput, Select } from '../ui/controls';
-import { DataTable, EmptyState, ErrorState, Skeleton } from '../ui/display';
-import { Dialog } from '../ui/overlay';
+import { Tabs, TabsContent, TabsList } from '../ui/controls';
+import { DataTable, ErrorState, Skeleton } from '../ui/display';
 
 function Source({ refData, id, note }: { refData: Reference; id: string; note?: string }) {
   const s = refData.sources.find((x) => x.id === id);
   if (!s) return null;
   return (
-    <p className="source">
+    <p className="source" data-testid={`source-${id}`}>
       Source:{' '}
       <a href={s.url} target="_blank" rel="noreferrer" className="split" style={{ gap: 4, display: 'inline-flex' }}>
         {s.name}
@@ -29,84 +26,49 @@ function Source({ refData, id, note }: { refData: Reference; id: string; note?: 
 const pctFmt = (v: number) => `${v.toFixed(1)}%`;
 const xFmt = (v: number) => `${v.toFixed(1)}×`;
 
-function BaselineDialog({ open, onOpenChange, minutes, context }: { open: boolean; onOpenChange: (v: boolean) => void; minutes: number; context: string }) {
-  const ws = useWorkspaces();
-  const editable = (ws.data?.items ?? []).filter((w) => (w.role === 'editor' || w.role === 'admin') && !w.archived_at);
-  const [slug, setSlug] = useState<string>('');
-  const [category, setCategory] = useState('');
-  const [value, setValue] = useState<number | null>(minutes);
-  const period = useMemo(() => resolvePeriod('90d'), []);
-  const target = slug || editable[0]?.slug || '';
-  const inputs = useAnalysisInputs(target, period);
-  const categories = useMemo(() => [...new Set((inputs.data?.runs ?? []).map((r) => r.task_category))].sort(), [inputs.data]);
-  const navigate = useNavigate();
-  const go = () => {
-    if (!target || !category.trim() || value === null) return;
-    navigate(`/w/${target}/model?addBaseline=${encodeURIComponent(category.trim())}&minutes=${value}`);
-  };
+/** "< 4 min" -> "under 4 min", "4 h +" -> "over 4 h", for use in a sentence. */
+function bucketPhrase(b: string | undefined) {
+  if (!b) return '';
+  const t = b.trim();
+  if (t.startsWith('<')) return `under ${t.slice(1).trim()}`;
+  if (t.endsWith('+')) return `over ${t.slice(0, -1).trim()}`;
+  return t;
+}
+
+function Answer({ question, children }: { question: string; children: string }) {
   return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title="Use as category baseline"
-      description={`Pre-fills a baseline in the workspace's draft ROI model (${context}). Nothing is saved until you save the draft there.`}
-      footer={
-        <>
-          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button variant="primary" disabled={!target || !category.trim() || value === null} onClick={go}>
-            Open draft model
-          </Button>
-        </>
-      }
-    >
-      {editable.length === 0 ? (
-        <EmptyState title="No workspace you can edit">You need editor or admin access in a workspace to change its ROI model.</EmptyState>
-      ) : (
-        <>
-          <Field label="Workspace" htmlFor="bl-ws">
-            <Select id="bl-ws" value={target} onChange={setSlug} options={editable.map((w) => ({ value: w.slug, label: w.name }))} />
-          </Field>
-          <Field
-            label="Task category"
-            htmlFor="bl-cat"
-            hint={categories.length ? `In this workspace: ${categories.join(', ')}` : 'Type the category exactly as it appears in your records.'}
-          >
-            <Input id="bl-cat" list="bl-cats" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={categories[0] ?? 'e.g. Policy question'} />
-            <datalist id="bl-cats">
-              {categories.map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
-          </Field>
-          <Field label="Human-only minutes per task" htmlFor="bl-min" hint="Benchmarks are averages across many tasks; adjust to what your team actually spends.">
-            <NumberInput id="bl-min" unit="min" step={1} value={value} onChange={setValue} />
-          </Field>
-        </>
-      )}
-    </Dialog>
+    <header className="question__head question__head--plain">
+      <div>
+        <h2 className="question__title">{question}</h2>
+        <p className="question__answer">{children}</p>
+      </div>
+    </header>
   );
 }
 
+const TABS = [
+  { value: 'aei', label: 'Anthropic Economic Index' },
+  { value: 'metr', label: 'METR task length' },
+  { value: 'exgentic', label: 'Exgentic agent traces' },
+];
+
 export function BenchmarksPage() {
   const q = useReference();
-  const workspaces = useWorkspaces();
-  // Only people who can edit some workspace's model can use a benchmark as a baseline.
-  const canUseBaseline = (workspaces.data?.items ?? []).some((w) => (w.role === 'editor' || w.role === 'admin') && !w.archived_at);
   const colors = useChartColors();
-  const [helper, setHelper] = useState<{ minutes: number; context: string } | null>(null);
+  const [sp, setSp] = useSearchParams();
+  const tab = TABS.some((t) => t.value === sp.get('tab')) ? sp.get('tab')! : 'aei';
   const d = q.data;
   const series = [colors.c1, colors.c2, colors.c3, colors.c4];
   const modelKeys = d ? Object.keys(d.task_length_success[0] ?? {}).filter((k) => k !== 'bucket' && k !== 'order') : [];
   const agent = d?.channels.find((c) => c.channel === 'agent');
   const direct = d?.channels.find((c) => c.channel === 'direct');
+  const buckets = d ? [...d.task_length_success].sort((a, b) => a.order - b.order) : [];
+  const best = (r: Reference['task_length_success'][number] | undefined) => (r ? Math.max(...modelKeys.map((k) => Number(r[k]))) : 0);
+  const work = d ? [...d.workloads].sort((a, b) => b.cost_usd - a.cost_usd) : [];
 
   return (
     <div className="page">
-      <PageHeader
-        crumbs={[{ label: 'Example Corp' }]}
-        title="Benchmarks"
-        meta={<span>Public reference data to sanity-check your assumptions. Read-only; it never feeds analysis directly.</span>}
-      />
+      <PageHeader title="Benchmarks" meta={<span>What three public datasets say about agents versus people working directly. Reference only: they never change your numbers.</span>} />
       {q.error && <ErrorState error={q.error} onRetry={() => q.refetch()} />}
       {q.isLoading || !d ? (
         <>
@@ -114,26 +76,15 @@ export function BenchmarksPage() {
           <Skeleton height={320} />
         </>
       ) : (
-        <>
-          <section className="section" aria-labelledby="bm-channels">
-            <div className="section__head">
-              <div className="section__titles">
-                <h2 id="bm-channels">Speed-up and automation by channel</h2>
-                <p className="section__desc">
-                  How long tasks take a person alone versus with AI, and how much of the work is fully delegated, for agents (API) versus people working directly in a chat tool.
-                </p>
-              </div>
-              {agent && canUseBaseline && (
-                <div className="section__actions">
-                  <Button
-                    icon={<Wand2 />}
-                    onClick={() => setHelper({ minutes: agent.human_only_minutes, context: `${agent.label}: ${agent.human_only_minutes} human-only minutes` })}
-                  >
-                    Use as category baseline
-                  </Button>
-                </div>
-              )}
-            </div>
+        <Tabs value={tab} onValueChange={(v) => setSp(v === 'aei' ? {} : { tab: v }, { replace: true })}>
+          <TabsList ariaLabel="Benchmark dataset" tabs={TABS} />
+
+          <TabsContent value="aei" className="tabs__panel stack-lg">
+            {agent && direct && (
+              <Answer question="Do people delegate more to agents than they do working directly?">
+                {`Yes. Through an agent (API), ${pctFmt(agent.automation_pct)} of tasks are fully automated, against ${pctFmt(direct.automation_pct)} when people work directly in a chat tool, and tasks finish ${xFmt(agent.speedup_x)} faster (${xFmt(direct.speedup_x)} directly).`}
+              </Answer>
+            )}
             <div className="grid-2">
               <DataTable
                 caption="Channel benchmarks"
@@ -194,16 +145,11 @@ export function BenchmarksPage() {
                 </ChartFrame>
               )}
             </div>
-            <Source refData={d} id="aei" note="global, May 2026" />
-          </section>
-
-          <section className="section" aria-labelledby="bm-occ">
-            <div className="section__titles">
-              <h2 id="bm-occ">By occupation</h2>
-              <p className="section__desc">
-                Share of AI usage, automation and speed-up by occupational group. Use it to judge whether your team's assumed speed-up is in a plausible range.
-              </p>
-            </div>
+            <section className="section" aria-labelledby="bm-occ">
+              <div className="section__titles">
+                <h2 id="bm-occ">By occupation</h2>
+                <p className="section__desc">Share of AI usage, automation and speed-up by occupational group, to judge whether a team’s assumed speed-up is plausible.</p>
+              </div>
             <DataTable
               caption="Occupation benchmarks"
               rows={d.occupations}
@@ -219,59 +165,14 @@ export function BenchmarksPage() {
                 { key: 'sp_chat', header: 'Speed-up · direct', numeric: true, sortValue: (o) => o.speedup_chat, cell: (o) => xFmt(o.speedup_chat) },
               ]}
             />
-            <Source refData={d} id="aei" note="SOC major groups, May 2026" />
-          </section>
+            </section>
+            <Source refData={d} id="aei" note="global, May 2026" />
+          </TabsContent>
 
-          <section className="section" aria-labelledby="bm-work">
-            <div className="stack-lg">
-              <div className="section">
-                <div className="section__titles">
-                  <h2 id="bm-work">Agent session cost by workload</h2>
-                  <p className="section__desc">Median per session across open agent traces. A reference for your token budget per run.</p>
-                </div>
-                <DataTable
-                  caption="Workload benchmarks"
-                  rows={d.workloads}
-                  rowKey={(w) => w.workload}
-                  initialSort={{ key: 'cost', dir: 'desc' }}
-                  columns={[
-                    { key: 'w', header: 'Workload', sticky: true, sortValue: (w) => w.workload, cell: (w) => <span className="cell-main">{w.workload}</span> },
-                    { key: 'sessions', header: 'Sessions', numeric: true, sortValue: (w) => w.sessions, cell: (w) => count(w.sessions) },
-                    { key: 'tin', header: 'Tokens in', numeric: true, sortValue: (w) => w.tokens_in, cell: (w) => count(w.tokens_in) },
-                    { key: 'tout', header: 'Tokens out', numeric: true, sortValue: (w) => w.tokens_out, cell: (w) => count(w.tokens_out) },
-                    { key: 'calls', header: 'LLM calls', numeric: true, sortValue: (w) => w.llm_calls, cell: (w) => count(w.llm_calls) },
-                    { key: 'cost', header: 'Cost', numeric: true, sortValue: (w) => w.cost_usd, cell: (w) => money(w.cost_usd, { precise: true }) },
-                    { key: 'dur', header: 'Duration', numeric: true, sortValue: (w) => w.duration_s, cell: (w) => `${num(w.duration_s / 60, 1)} min` },
-                  ]}
-                />
-              </div>
-              <ChartFrame
-                title="Cost per session"
-                description="Median USD per agent session."
-                height={d.workloads.length * 44}
-                table={
-                  <DataTable
-                    caption="Cost per session"
-                    rows={d.workloads}
-                    rowKey={(w) => w.workload}
-                    columns={[
-                      { key: 'w', header: 'Workload', cell: (w) => w.workload },
-                      { key: 'c', header: 'Cost', numeric: true, cell: (w) => money(w.cost_usd, { precise: true }) },
-                    ]}
-                  />
-                }
-              >
-                <HBarChart
-                  data={[...d.workloads].sort((a, b) => b.cost_usd - a.cost_usd).map((w) => ({ label: w.workload, value: w.cost_usd }))}
-                  format={(v) => money(v, { precise: true })}
-                  tooltipLabel="Median cost"
-                />
-              </ChartFrame>
-            </div>
-            <Source refData={d} id="exgentic" note="1,781 OpenTelemetry agent traces" />
-          </section>
-
-          <section className="section" aria-labelledby="bm-len">
+          <TabsContent value="metr" className="tabs__panel stack-lg">
+            <Answer question="How does agent success change with the length of the task?">
+              {`Agents succeed on up to ${pctFmt(best(buckets[0]))} of tasks that take a person ${bucketPhrase(buckets[0]?.bucket)}, but at best ${pctFmt(best(buckets[buckets.length - 1]))} of tasks that take ${bucketPhrase(buckets[buckets.length - 1]?.bucket)}. Long tasks need more review and rework.`}
+            </Answer>
             <ChartFrame
               title="Agent success by human task length"
               description="Share of tasks completed successfully, by how long the task takes a skilled person. Success drops on long tasks: weigh partial credit and rework accordingly."
@@ -301,13 +202,55 @@ export function BenchmarksPage() {
                 yDomain={[0, 100]}
               />
             </ChartFrame>
-            <Source refData={d} id="metr" note="time-horizon runs" />
-          </section>
+            <Source refData={d} id="metr" note="time-horizon runs against timed human baselines" />
+          </TabsContent>
 
-          <p className="caption subtle">{d._about}</p>
-        </>
+          <TabsContent value="exgentic" className="tabs__panel stack-lg">
+            <Answer question="What does an agent session cost?">
+              {`A median agent session costs between ${money(work[work.length - 1]?.cost_usd ?? 0, { precise: true })} and ${money(work[0]?.cost_usd ?? 0, { precise: true })}, depending on the workload; ${work[0]?.workload ?? ''} is the most expensive.`}
+            </Answer>
+                <DataTable
+                  caption="Workload benchmarks"
+                  rows={d.workloads}
+                  rowKey={(w) => w.workload}
+                  initialSort={{ key: 'cost', dir: 'desc' }}
+                  columns={[
+                    { key: 'w', header: 'Workload', sticky: true, sortValue: (w) => w.workload, cell: (w) => <span className="cell-main">{w.workload}</span> },
+                    { key: 'sessions', header: 'Sessions', numeric: true, sortValue: (w) => w.sessions, cell: (w) => count(w.sessions) },
+                    { key: 'tin', header: 'Tokens in', numeric: true, sortValue: (w) => w.tokens_in, cell: (w) => count(w.tokens_in) },
+                    { key: 'tout', header: 'Tokens out', numeric: true, sortValue: (w) => w.tokens_out, cell: (w) => count(w.tokens_out) },
+                    { key: 'calls', header: 'LLM calls', numeric: true, sortValue: (w) => w.llm_calls, cell: (w) => count(w.llm_calls) },
+                    { key: 'cost', header: 'Cost', numeric: true, sortValue: (w) => w.cost_usd, cell: (w) => money(w.cost_usd, { precise: true }) },
+                    { key: 'dur', header: 'Duration', numeric: true, sortValue: (w) => w.duration_s, cell: (w) => `${num(w.duration_s / 60, 1)} min` },
+                  ]}
+                />
+              <ChartFrame
+                title="Cost per session"
+                description="Median USD per agent session."
+                height={d.workloads.length * 44}
+                table={
+                  <DataTable
+                    caption="Cost per session"
+                    rows={d.workloads}
+                    rowKey={(w) => w.workload}
+                    columns={[
+                      { key: 'w', header: 'Workload', cell: (w) => w.workload },
+                      { key: 'c', header: 'Cost', numeric: true, cell: (w) => money(w.cost_usd, { precise: true }) },
+                    ]}
+                  />
+                }
+              >
+                <HBarChart
+                  data={[...d.workloads].sort((a, b) => b.cost_usd - a.cost_usd).map((w) => ({ label: w.workload, value: w.cost_usd }))}
+                  format={(v) => money(v, { precise: true })}
+                  tooltipLabel="Median cost"
+                />
+              </ChartFrame>
+            <Source refData={d} id="exgentic" note="1,781 OpenTelemetry agent traces" />
+          </TabsContent>
+          <p className="caption subtle" style={{ marginTop: 32 }}>{d._about}</p>
+        </Tabs>
       )}
-      {helper && <BaselineDialog open onOpenChange={(o) => !o && setHelper(null)} minutes={helper.minutes} context={helper.context} />}
     </div>
   );
 }
