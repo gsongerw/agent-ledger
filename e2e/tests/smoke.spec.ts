@@ -43,10 +43,10 @@ test.describe('D2: every page loads without errors', () => {
 });
 
 test.describe('D3: headline, KPIs and verdicts are computed', () => {
-  test('overview answers "Are AI agents worth it?" with real numbers', async ({ page }) => {
+  test('overview shows the Agent ROI Analysis headline with real numbers', async ({ page }) => {
     await page.goto('/');
     await settled(page);
-    await expect(page.getByRole('heading', { level: 1, name: 'Are AI agents worth it?' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Agent ROI Analysis' })).toBeVisible();
     const headline = page.getByTestId('headline');
     await expect(headline).toContainText('$');
     await expect(headline).toContainText('%');

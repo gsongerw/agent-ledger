@@ -84,7 +84,7 @@ export function OverviewPage() {
     <div className="page">
       <PageHeader
         crumbs={[{ label: 'Example Corp' }]}
-        title="Are AI agents worth it?"
+        title="Agent ROI Analysis"
         actions={
           <Button variant="primary" icon={<Plus />} onClick={() => navigate('/datasets/new')}>
             Add dataset
