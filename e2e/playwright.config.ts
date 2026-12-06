@@ -43,8 +43,6 @@ export default defineConfig({
         env: {
           PORT: String(PORT),
           DATABASE_URL,
-          AUTH_MODE: 'dev',
-          SESSION_SECRET: 'e2e-session-secret-not-for-production',
           LOG_LEVEL: 'warn',
         },
       },

@@ -1,43 +1,8 @@
-import { test as base, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
 import { BASE_URL } from './playwright.config';
 
-/** The server rejects unsafe API calls without a same-origin Origin header (CSRF guard). */
+/** The server rejects unsafe API calls whose Origin header names another site. */
 export const ORIGIN = new URL(BASE_URL).origin;
-
-export const PERSONAS = {
-  avery: 'avery.chen@example.com', // org admin
-  jordan: 'jordan.patel@example.com', // HR admin, Customer Support editor
-  sam: 'sam.rivera@example.com', // Finance editor
-  morgan: 'morgan.lee@example.com', // viewer everywhere
-  riley: 'riley.brooks@example.com', // Engineering admin
-} as const;
-export type Persona = keyof typeof PERSONAS;
-
-interface DevUser {
-  id: string;
-  email: string;
-  name: string;
-}
-
-let usersCache: DevUser[] | null = null;
-export async function devUsers(request: APIRequestContext): Promise<DevUser[]> {
-  if (!usersCache) {
-    const res = await request.get('/api/v1/auth/dev-users');
-    expect(res.ok()).toBeTruthy();
-    usersCache = ((await res.json()) as { items: DevUser[] }).items;
-  }
-  return usersCache;
-}
-
-/** Signs in through the dev-login API; the session cookie is shared with the page. */
-export async function loginAs(page: Page, who: Persona): Promise<DevUser> {
-  const users = await devUsers(page.request);
-  const u = users.find((x) => x.email === PERSONAS[who]);
-  if (!u) throw new Error(`No dev user ${who}`);
-  const res = await page.request.post('/api/v1/auth/dev-login', { data: { userId: u.id }, headers: { origin: ORIGIN } });
-  expect(res.ok()).toBeTruthy();
-  return u;
-}
 
 export async function api<T>(page: Page, method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, data?: unknown): Promise<{ status: number; body: T }> {
   const res = await page.request.fetch(`/api/v1${path}`, { method, data, headers: method === 'GET' ? {} : { origin: ORIGIN } });
@@ -46,8 +11,8 @@ export async function api<T>(page: Page, method: 'GET' | 'POST' | 'PATCH' | 'PUT
 }
 
 /**
- * Every test fails on console errors or failed requests (A12). Tests that
- * deliberately provoke a 403 register it with `allowStatus`.
+ * Every test fails on console errors or failed requests (D2). Tests that
+ * deliberately provoke an error status register it with `allowStatus`.
  */
 export const test = base.extend<{ allowStatus: (status: number, urlPart?: string) => void; _guard: void }>({
   allowStatus: [
@@ -82,7 +47,7 @@ export const test = base.extend<{ allowStatus: (status: number, urlPart?: string
         problems.push(`requestfailed: ${req.method()} ${req.url()} ${err}`);
       });
       await use();
-      // Console 403 messages for allowed statuses are logged by the browser as errors.
+      // Console messages for allowed statuses are logged by the browser as errors.
       const filtered = problems.filter((p) => !(p.startsWith('console: Failed to load resource') && allowed.some((a) => p.includes(`status of ${a.status}`))));
       expect(filtered, 'console errors / failed requests').toEqual([]);
     },
