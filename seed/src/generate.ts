@@ -464,7 +464,9 @@ export interface SampleActivityEvent {
   summary: string;
 }
 
-const PEOPLE = ['Avery Chen', 'Jordan Patel', 'Sam Rivera', 'Riley Brooks'];
+/** The demo has one user; scheduled dataset loads are attributed to the import job. */
+const ADMIN = 'Avery Chen';
+const IMPORT = 'System import';
 const at = (day: string, hour: number, minute = 0) => `${day}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00.000Z`;
 const usd = (n: number) => '$' + n.toLocaleString('en-US');
 
@@ -475,9 +477,8 @@ const usd = (n: number) => '$' + n.toLocaleString('en-US');
 export function generateSampleActivity(data: SampleData): SampleActivityEvent[] {
   const out: SampleActivityEvent[] = [];
   data.workspaces.forEach((ws, i) => {
-    const owner = PEOPLE[i % PEOPLE.length]!;
     for (const d of ws.datasets) {
-      out.push({ at: d.created_at, actor: owner, workspace: ws.name, kind: 'dataset', summary: `Created dataset "${d.name}"` });
+      out.push({ at: d.created_at, actor: ADMIN, workspace: ws.name, kind: 'dataset', summary: `Created dataset "${d.name}"` });
     }
     // A monthly upload per dataset for the last four months.
     for (let m = 0; m < 4; m++) {
@@ -485,24 +486,24 @@ export function generateSampleActivity(data: SampleData): SampleActivityEvent[] 
       for (const [j, d] of ws.datasets.entries()) {
         const n = d.records.filter((r) => r.occurred_at.slice(0, 10) <= day && r.occurred_at.slice(0, 10) > addDays(day, -30)).length;
         if (n === 0) continue;
-        out.push({ at: at(day, 9 + j, 15 + i * 7), actor: owner, workspace: ws.name, kind: 'upload', summary: `Uploaded ${n.toLocaleString('en-US')} records to "${d.name}"` });
+        out.push({ at: at(day, 9 + j, 15 + i * 7), actor: IMPORT, workspace: ws.name, kind: 'upload', summary: `Loaded ${n.toLocaleString('en-US')} records into "${d.name}" (scheduled export)` });
       }
     }
     out.push({
       at: at(addDays(data.anchor, -40 - i * 3), 14, 20),
-      actor: PEOPLE[(i + 1) % PEOPLE.length]!,
+      actor: ADMIN,
       workspace: ws.name,
       kind: 'assumptions',
       summary: `Updated ROI assumptions: platform cost set to ${usd(ws.assumptions.platform_cost_monthly ?? 0)}/month`,
     });
     out.push({
       at: at(addDays(data.anchor, -9 - i), 11, 5),
-      actor: owner,
+      actor: ADMIN,
       workspace: ws.name,
       kind: 'records',
       summary: `Corrected ${3 + i} records in "${ws.datasets[0]!.name}" (task category typos)`,
     });
   });
-  out.push({ at: at(addDays(data.anchor, -60), 10, 0), actor: 'Avery Chen', workspace: null, kind: 'assumptions', summary: 'Updated org default labour rates for 14 task categories' });
+  out.push({ at: at(addDays(data.anchor, -60), 10, 0), actor: ADMIN, workspace: null, kind: 'assumptions', summary: 'Updated org default labour rates for 14 task categories' });
   return out.sort((a, b) => b.at.localeCompare(a.at));
 }

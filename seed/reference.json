@@ -1,5 +1,5 @@
 {
-  "_about": "Public reference benchmarks used to pre-fill ROI model defaults and the Benchmarks page. Values derived from: Anthropic Economic Index release 2026-06-26 (GLOBAL, overall + SOC major group, May 2026); Exgentic/agent-llm-traces (1,781 OpenTelemetry agent traces, medians per session); METR eval-analysis-public time-horizon-1-1 runs.jsonl. Token prices are assumed public list prices (USD per 1M tokens) and must be editable.",
+  "_about": "Sources: Anthropic Economic Index release 2026-06-26 (global, overall and by SOC major group, May 2026); Exgentic agent-llm-traces (1,781 OpenTelemetry agent traces, medians per session); METR eval-analysis-public time-horizon-1-1 runs. Figures are summarised from the public releases and shown for reference only.",
   "sources": [
     {"id": "aei", "name": "Anthropic Economic Index (release 2026-06-26)", "url": "https://huggingface.co/datasets/Anthropic/EconomicIndex"},
     {"id": "exgentic", "name": "Exgentic agent-llm-traces", "url": "https://huggingface.co/datasets/Exgentic/agent-llm-traces"},

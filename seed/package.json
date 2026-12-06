@@ -12,7 +12,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "verdicts": "tsx scripts/verdicts.ts"
+    "verdicts": "tsx scripts/verdicts.ts",
+    "demo-csv": "tsx scripts/demo-import.ts"
   },
   "dependencies": {
     "@agent-ledger/engine": "workspace:*"
