@@ -27,7 +27,7 @@ interface Shot {
 const HR = '/w/hr-service-delivery';
 const SHOTS: Shot[] = [
   { name: '01-overview', path: '/', fullPage: true },
-  { name: '01b-overview-kpi-popover', path: '/', prepare: async (p) => p.getByRole('button', { name: /Usefulness share: how is this calculated/ }).click() },
+  { name: '01b-overview-kpi-popover', path: '/', prepare: async (p) => p.getByRole('button', { name: /Runs in Useful categories: how is this calculated/ }).click() },
   { name: '02-workspace', path: HR, fullPage: true },
   { name: '02b-workspace-usefulness', path: `${HR}#usefulness`, prepare: async (p) => p.locator('#usefulness').scrollIntoViewIfNeeded() },
   { name: '03-roi-assumptions', path: `${HR}/assumptions`, fullPage: true },

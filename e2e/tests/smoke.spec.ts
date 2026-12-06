@@ -28,6 +28,7 @@ test.describe('D2: every page loads without errors', () => {
       await page.goto(p);
       await settled(page);
       await expect(page.locator('h1')).toBeVisible();
+      await expect(page).toHaveTitle(/ · Agent Ledger$/);
       await expect(page.locator('.user-chip__name')).toHaveText('Avery Chen');
       await expect(page.getByText(/sign out|log out|sign in to/i)).toHaveCount(0);
     });
@@ -51,12 +52,29 @@ test.describe('D3: headline, KPIs and verdicts are computed', () => {
     await expect(headline).toContainText('%');
     await expect(page.locator('.kpi')).toHaveCount(6);
     // The KPI label itself opens the calculation.
-    await page.getByRole('button', { name: /Usefulness share: how is this calculated/ }).click();
+    await expect(headline).toContainText('rated Useful');
+    await page.getByRole('button', { name: /Runs in Useful categories: how is this calculated/ }).click();
     const pop = page.locator('.calc-pop');
-    await expect(pop).toContainText('Runs in Useful categories');
+    await expect(pop).toContainText('Runs in Marginal categories');
+    await expect(pop).toContainText('Previous period');
     await expect(pop).toContainText(/\d+(\.\d)?%/);
+    await expect(pop.getByRole('link', { name: 'See the verdict for each category' })).toHaveAttribute('href', '#savings');
     // The add-dataset entry point is on screen.
     await expect(page.getByTestId('add-dataset-nav')).toBeVisible();
+  });
+
+  test('the savings chart shows every category with its verdict, Useful first', async ({ page }) => {
+    await page.goto('/');
+    await settled(page);
+    const chart = page.locator('#savings');
+    // No "Show all": the Not useful category (negative saving) is visible by default.
+    await expect(chart.getByRole('button', { name: /Show all/ })).toHaveCount(0);
+    await expect(chart.locator('svg text', { hasText: 'Dependency upgrade' })).toHaveCount(1);
+    const chips = await chart.locator('svg text').allTextContents();
+    const verdicts = chips.filter((t) => ['Useful', 'Marginal', 'Not useful', 'Not enough data'].includes(t));
+    expect(verdicts.length).toBe(16);
+    expect(verdicts.slice(0, verdicts.lastIndexOf('Useful') + 1).every((v) => v === 'Useful')).toBe(true);
+    expect(verdicts).toContain('Not useful');
   });
 
   test('a workspace answers its four questions with verdicts that follow the rules', async ({ page }) => {
@@ -211,6 +229,28 @@ test.describe('D6: Benchmarks', () => {
   });
 });
 
+test.describe('D8: layout at 1280×800', () => {
+  test('no table overflows its container', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const ds = await api<{ items: { id: string; kind: string }[] }>(page, 'GET', '/datasets?workspace=hr-service-delivery');
+    const runs = ds.body.items.find((d) => d.kind === 'agent_runs')!.id;
+    const pages = ['/', '/w/hr-service-delivery', '/w/engineering-productivity', '/w/hr-service-delivery/assumptions', '/datasets', `/datasets/${runs}`, '/benchmarks', '/benchmarks?tab=metr', '/benchmarks?tab=exgentic'];
+    for (const p of pages) {
+      await page.goto(p);
+      await settled(page);
+      const over = await page.evaluate(() =>
+        Array.from(document.querySelectorAll('table')).flatMap((t) => {
+          let c: HTMLElement | null = t.parentElement;
+          while (c && getComputedStyle(c).overflowX === 'visible') c = c.parentElement;
+          const extra = c ? c.scrollWidth - c.clientWidth : 0;
+          return extra > 1 ? [`${t.querySelector('caption')?.textContent ?? 'table'}: ${extra}px`] : [];
+        }),
+      );
+      expect(over, `tables overflowing on ${p}`).toEqual([]);
+    }
+  });
+});
+
 test.describe('D7: no enterprise features', () => {
   test('auth, audit, user and approval endpoints do not exist', async ({ page }) => {
     for (const p of ['/auth/me', '/auth/session', '/audit', '/users', '/approvals', '/workspaces/hr-service-delivery/members']) {
@@ -225,5 +265,47 @@ test.describe('D7: no enterprise features', () => {
       await settled(page);
       await expect(page.getByText(/\b(share with|sharing|approve|approval|audit log|members|sign out|request review)\b/i)).toHaveCount(0);
     }
+  });
+});
+
+test.describe('Add dataset clean-up', () => {
+  test('leaving the flow before importing deletes the empty dataset', async ({ page }) => {
+    await page.goto('/datasets/new?workspace=customer-support');
+    await settled(page);
+    await page.locator('#ds-name').fill('Abandoned import');
+    await page.getByRole('button', { name: /Create and upload a CSV/ }).click();
+    await expect(page.getByTestId('template-link')).toBeVisible();
+    // The template uses priced models and recent dates.
+    const tpl = await page.request.get((await page.getByTestId('template-link').getAttribute('href'))!);
+    expect(await tpl.text()).toMatch(/claude-(sonnet|haiku)-4-5/);
+    await page.getByRole('link', { name: 'Datasets', exact: true }).first().click();
+    await expect(async () => {
+      const list = await api<{ items: { name: string }[] }>(page, 'GET', '/datasets?workspace=customer-support');
+      expect(list.body.items.map((d) => d.name)).not.toContain('Abandoned import');
+    }).toPass({ timeout: 5000 });
+  });
+});
+
+test.describe('Demo: demo-import.csv flips a verdict', () => {
+  test('importing the demo file makes Dependency upgrade Useful', async ({ page }) => {
+    const verdict = async () => {
+      const a = await api<{ analysis: { comparison: { task_category: string; verdict: string }[] } }>(page, 'GET', `/workspaces/engineering-productivity/analysis?${PERIOD_Q}`);
+      return a.body.analysis.comparison.find((r) => r.task_category === 'Dependency upgrade')?.verdict;
+    };
+    expect(await verdict()).toBe('not_useful');
+    await page.goto('/datasets/new?workspace=engineering-productivity');
+    await settled(page);
+    await page.locator('#ds-name').fill('Upgrade bot runs');
+    await page.getByRole('button', { name: /Create and upload a CSV/ }).click();
+    await page.getByTestId('upload-input').setInputFiles(new URL('../../demo-screens/demo-import.csv', import.meta.url).pathname);
+    await page.getByRole('button', { name: 'Review rows' }).click();
+    await expect(page.getByText('3 rows have errors · 321 valid')).toBeVisible();
+    await expect(page.getByTestId('upload-warnings')).toContainText('internal-llm-v2');
+    await page.getByRole('button', { name: 'Import 321 valid rows' }).click();
+    await expect(page.locator('#main').getByText('Imported 321 records')).toBeVisible();
+    expect(await verdict()).toBe('useful');
+    await page.getByRole('link', { name: 'See the Engineering Productivity analysis' }).click();
+    await settled(page);
+    await expect(page.getByTestId('answer-usefulness')).toContainText('Dependency upgrade');
   });
 });
