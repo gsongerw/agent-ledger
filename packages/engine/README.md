@@ -71,7 +71,7 @@ Every aggregate also carries `excluded_count` and `warnings[]` (unpriced models,
 
 **Agent vs direct comparison (`compareChannels`).** This covers each category present in both channels. It compares:
 
-- the median agent cost per successful task with the median direct labour cost;
+- the agent cost per successful task (total token, review and rework cost ÷ successful runs) with the direct cost per successful task (total labour cost ÷ successful tasks), the same definition as `cost_per_successful_task`;
 - the median human minutes per agent run (review + rework) with the median direct duration.
 
 **Usefulness verdict (`usefulnessVerdict`, `usefulnessShare`).** Each compared category gets one verdict, checked in this order:

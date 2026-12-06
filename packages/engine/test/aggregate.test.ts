@@ -136,7 +136,7 @@ describe('compareChannels', () => {
   it('invoice matching: agent wins on cost and time', () => {
     const r = rows.find((x) => x.task_category === 'Invoice matching');
     expect(r?.agent_cost_per_success).toBeCloseTo(3.276, 10);
-    // direct costs 30, 60, 45 -> median 45; success 2/3 -> 45 / (2/3) = 67.5
+    // direct costs 30, 60, 45 -> total 135 over 2 successes = 67.5 (median 45 is reported separately)
     expect(r?.direct_median_cost_per_task).toBeCloseTo(45, 10);
     expect(r?.direct_success_rate).toBeCloseTo(2 / 3, 10);
     expect(r?.direct_cost_per_success).toBeCloseTo(67.5, 10);
@@ -145,6 +145,10 @@ describe('compareChannels', () => {
     expect(r?.agent_median_human_minutes).toBe(2);
     expect(r?.direct_median_minutes).toBe(30);
     expect(r?.time_winner).toBe('agent');
+    // Cost per success uses the same definition as the category breakdown: total cost / successes.
+    const agent = rr.filter((x) => x.task_category === 'Invoice matching');
+    const total = agent.reduce((s, x) => s + x.cost_usd, 0);
+    expect(r?.agent_cost_per_success).toBeCloseTo(total / agent.filter((x) => x.outcome === 'success').length, 10);
   });
 
   it('ticket triage: no agent success -> no cost winner', () => {

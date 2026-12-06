@@ -194,8 +194,9 @@ function pickWinner(agent: number | null, direct: number | null): Winner {
 /**
  * Agent vs direct comparison for every task category present in both channels.
  *
- * agent_cost_per_success  = median(agent run cost) / agent success rate
- * direct_cost_per_success = median(direct labour cost) / direct success rate
+ * agent_cost_per_success  = total agent run cost (token + review + rework) / successful runs
+ * direct_cost_per_success = total direct labour cost / successful direct tasks
+ * (the same definition as Totals.cost_per_successful_task, so every page agrees)
  * human minutes           = median(review + rework minutes) vs median(direct duration)
  */
 export function compareChannels(runs: RunResult[], direct: DirectResult[]): ComparisonRow[] {
@@ -205,12 +206,16 @@ export function compareChannels(runs: RunResult[], direct: DirectResult[]): Comp
   for (const [cat, agentRuns] of agentBy) {
     const directTasks = directBy.get(cat);
     if (!directTasks || directTasks.length === 0) continue;
-    const agentSuccess = agentRuns.filter((r) => r.outcome === 'success').length / agentRuns.length;
-    const directSuccess = directTasks.filter((d) => d.outcome === 'success').length / directTasks.length;
+    const agentSuccesses = agentRuns.filter((r) => r.outcome === 'success').length;
+    const directSuccesses = directTasks.filter((d) => d.outcome === 'success').length;
+    const agentSuccess = agentSuccesses / agentRuns.length;
+    const directSuccess = directSuccesses / directTasks.length;
     const agentMedianCost = median(agentRuns.map((r) => r.cost_usd));
     const directMedianCost = median(directTasks.map((d) => d.labour_cost_usd));
-    const agentCps = agentMedianCost !== null && agentSuccess > 0 ? agentMedianCost / agentSuccess : null;
-    const directCps = directMedianCost !== null && directSuccess > 0 ? directMedianCost / directSuccess : null;
+    const agentTotal = agentRuns.reduce((s, r) => s + r.cost_usd, 0);
+    const directTotal = directTasks.reduce((s, d) => s + d.labour_cost_usd, 0);
+    const agentCps = agentSuccesses > 0 ? agentTotal / agentSuccesses : null;
+    const directCps = directSuccesses > 0 ? directTotal / directSuccesses : null;
     const agentMinutes = median(agentRuns.map((r) => r.review_minutes + r.rework_minutes));
     const directMinutes = median(directTasks.map((d) => d.duration_minutes));
     const fromRecord = agentRuns.filter((r) => r.review_source === 'record').length;
